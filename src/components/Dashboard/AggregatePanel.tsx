@@ -15,6 +15,7 @@ import {
   buildMachineTrend,
   guideY,
   splitOutsideRuns,
+  toStepAfterPoints,
   type TrendPoint,
 } from "../../domain/machineTrend";
 import { resolveParameterRole } from "../../domain/parameterRole";
@@ -346,36 +347,47 @@ export function AggregatePanel({
                         vectorEffect="non-scaling-stroke"
                       />
                     ))}
-                    {lines.map((line) =>
-                      line.segments.flatMap((segment, segmentIndex) =>
-                        splitOutsideRuns(segment).map((run, runIndex) => {
-                          const stroke = run.outside ? OUT_OF_RANGE_COLOR : line.color;
-                          const key = `${line.parameterId}-${segmentIndex}-${runIndex}`;
-                          if (run.points.length >= 2) {
+                    {lines.map((line) => {
+                      const input = aggregateInputs.find(
+                        (item) => item.parameterId === line.parameterId,
+                      );
+                      const role = resolveParameterRole(
+                        line.label,
+                        line.parameterId,
+                        input?.role,
+                      );
+                      const stepLine = role === "plan" || role === "report";
+                      return line.segments.flatMap((segment, segmentIndex) =>
+                        splitOutsideRuns(stepLine ? toStepAfterPoints(segment) : segment).map(
+                          (run, runIndex) => {
+                            const stroke = run.outside ? OUT_OF_RANGE_COLOR : line.color;
+                            const key = `${line.parameterId}-${segmentIndex}-${runIndex}`;
+                            if (run.points.length >= 2) {
+                              return (
+                                <polyline
+                                  key={key}
+                                  points={pointsOf(run.points)}
+                                  fill="none"
+                                  stroke={stroke}
+                                  strokeWidth="0.9"
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                              );
+                            }
+                            if (run.outside) return null;
                             return (
-                              <polyline
+                              <circle
                                 key={key}
-                                points={pointsOf(run.points)}
-                                fill="none"
-                                stroke={stroke}
-                                strokeWidth="0.9"
-                                vectorEffect="non-scaling-stroke"
+                                cx={run.points[0].x}
+                                cy={run.points[0].y}
+                                r="0.6"
+                                fill={stroke}
                               />
                             );
-                          }
-                          if (run.outside) return null;
-                          return (
-                            <circle
-                              key={key}
-                              cx={run.points[0].x}
-                              cy={run.points[0].y}
-                              r="0.6"
-                              fill={stroke}
-                            />
-                          );
-                        }),
-                      ),
-                    )}
+                          },
+                        ),
+                      );
+                    })}
                     {lines.flatMap((line) =>
                       line.segments.flat().map((point) => (
                         <circle
