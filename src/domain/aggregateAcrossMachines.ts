@@ -156,15 +156,14 @@ function aggregateReportSeries(
     rangeMin: displayRange.rangeMin,
     rangeMax: displayRange.rangeMax,
     color: input.color,
-    role: input.role,
+    role: "report",
     points,
   };
 }
 
 /**
- * Plan targets stay in force until replaced. Aggregate buckets only emit points
- * where samples exist (mid-bucket), so without a hold the line stops short of
- * the visible X window — especially with long plan intervals (e.g. 1h).
+ * Plan targets stay in force until replaced. Without a trailing hold the step
+ * line stops at the last change instead of the shared X window end.
  */
 export function holdPlanToWindowEnd(points: TrendSample[], tMax: number): TrendSample[] {
   if (points.length === 0) return points;
@@ -175,13 +174,109 @@ export function holdPlanToWindowEnd(points: TrendSample[], tMax: number): TrendS
   return [...points, { timestamp: new Date(tMax).toISOString(), value: last.value }];
 }
 
+function combineMachineValues(
+  method: AggregateMethod,
+  values: number[],
+  lastByTime: { t: number; value: number }[],
+): number | null {
+  if (method === "count") return values.length;
+  if (values.length === 0) return null;
+  switch (method) {
+    case "sum":
+      return values.reduce((acc, item) => acc + item, 0);
+    case "avg":
+      return values.reduce((acc, item) => acc + item, 0) / values.length;
+    case "min":
+      return Math.min(...values);
+    case "max":
+      return Math.max(...values);
+    case "last": {
+      if (lastByTime.length === 0) return null;
+      let best = lastByTime[0]!;
+      for (let index = 1; index < lastByTime.length; index += 1) {
+        if (lastByTime[index]!.t >= best.t) best = lastByTime[index]!;
+      }
+      return best.value;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Plan aggregate: each machine holds its latest target until replaced. Walk
+ * sample times (not mid-bucket), recompute the cross-machine aggregate, and
+ * emit only when that aggregate changes. Then hold the last level to tMax so
+ * step-after rendering matches report (right-angle stairs + flat hold).
+ */
+function aggregatePlanSeries(
+  input: AggregateParamInput,
+  timeDomain: { tMin: number; tMax: number },
+): TrendSeriesInput {
+  const { tMin, tMax } = timeDomain;
+  const machineCount = input.machines.length;
+
+  type PlanEvent = { t: number; machineId: string; value: number };
+  const events: PlanEvent[] = [];
+  for (const machine of input.machines) {
+    for (const sample of finiteSamples(machine.points)) {
+      if (sample.t < tMin || sample.t > tMax) continue;
+      events.push({ t: sample.t, machineId: machine.machineId, value: sample.value });
+    }
+  }
+  events.sort((a, b) => a.t - b.t || a.machineId.localeCompare(b.machineId));
+
+  const current = new Map<string, number>();
+  const lastUpdate = new Map<string, number>();
+  const points: TrendSample[] = [];
+  let lastEmitted: number | null = null;
+
+  let index = 0;
+  while (index < events.length) {
+    const t = events[index]!.t;
+    while (index < events.length && events[index]!.t === t) {
+      const event = events[index]!;
+      current.set(event.machineId, event.value);
+      lastUpdate.set(event.machineId, event.t);
+      index += 1;
+    }
+    const values = [...current.values()];
+    const lastByTime = [...current.entries()].map(([machineId, value]) => ({
+      t: lastUpdate.get(machineId) ?? t,
+      value,
+    }));
+    const value = combineMachineValues(input.aggregateMethod, values, lastByTime);
+    if (value == null) continue;
+    if (lastEmitted != null && value === lastEmitted) continue;
+    points.push({ timestamp: new Date(t).toISOString(), value });
+    lastEmitted = value;
+  }
+
+  const displayRange = aggregateDisplayRange(
+    input.aggregateMethod,
+    input.rangeMin,
+    input.rangeMax,
+    machineCount,
+  );
+
+  return {
+    parameterId: input.parameterId,
+    label: input.label,
+    unit: input.unit,
+    rangeMin: displayRange.rangeMin,
+    rangeMax: displayRange.rangeMax,
+    color: input.color,
+    role: "plan",
+    points: holdPlanToWindowEnd(points, tMax),
+  };
+}
+
 /**
  * Per machine: one value per bucket = last finite sample in that bucket.
  * Then combine across machines with the parameter's aggregate method.
  *
  * Report role is special — see {@link aggregateReportSeries}.
- * Plan role holds the last aggregate value to tMax so the series reaches the
- * right edge of the shared X window.
+ * Plan role is special — see {@link aggregatePlanSeries}.
  *
  * - sum / avg / min / max: over machine bucket values
  * - last: the finite sample with the latest timestamp among all machines in the bucket
@@ -223,6 +318,9 @@ export function aggregateParameterSeries(
       { ...input, aggregateMethod: "sum" },
       timeDomain,
     );
+  }
+  if (role === "plan") {
+    return aggregatePlanSeries(input, timeDomain);
   }
 
   const bucketMs = bucketMsFor(input.sampleIntervalSeconds);
@@ -312,7 +410,7 @@ export function aggregateParameterSeries(
     rangeMax: displayRange.rangeMax,
     color: input.color,
     role: input.role,
-    points: role === "plan" ? holdPlanToWindowEnd(points, tMax) : points,
+    points,
   };
 }
 
