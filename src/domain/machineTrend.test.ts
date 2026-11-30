@@ -6,6 +6,8 @@ import {
   parameterColors,
   rangePercent,
   splitOutsideRuns,
+  toStepAfterPoints,
+  type TrendPoint,
 } from "./machineTrend";
 
 describe("machine trend", () => {
@@ -125,5 +127,42 @@ describe("machine trend", () => {
     const [line] = lines;
     expect(line.plotted).toBe(false);
     expect(line.segments).toHaveLength(0);
+  });
+
+  it("expands samples into step-after stairs (vertical jump, then hold)", () => {
+    const samples: TrendPoint[] = [
+      {
+        x: 10,
+        y: 30,
+        percent: 0,
+        outside: false,
+        value: 0,
+        timestamp: "2026-11-18T10:00:00.000Z",
+      },
+      {
+        x: 40,
+        y: 10,
+        percent: 100,
+        outside: false,
+        value: 2000,
+        timestamp: "2026-11-18T11:00:00.000Z",
+      },
+      {
+        x: 90,
+        y: 10,
+        percent: 100,
+        outside: false,
+        value: 2000,
+        timestamp: "2026-11-18T12:00:00.000Z",
+      },
+    ];
+    const stepped = toStepAfterPoints(samples);
+    expect(stepped.map((point) => [point.x, point.y])).toEqual([
+      [10, 30],
+      [40, 30],
+      [40, 10],
+      [90, 10],
+    ]);
+    expect(toStepAfterPoints(samples.slice(0, 1))).toEqual(samples.slice(0, 1));
   });
 });
