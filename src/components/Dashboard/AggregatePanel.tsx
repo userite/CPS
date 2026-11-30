@@ -348,13 +348,16 @@ export function AggregatePanel({
                       />
                     ))}
                     {lines.map((line) => {
+                      const series = aggregateSeries.find(
+                        (item) => item.parameterId === line.parameterId,
+                      );
                       const input = aggregateInputs.find(
                         (item) => item.parameterId === line.parameterId,
                       );
                       const role = resolveParameterRole(
                         line.label,
                         line.parameterId,
-                        input?.role,
+                        series?.role ?? input?.role,
                       );
                       const stepLine = role === "plan" || role === "report";
                       return line.segments.flatMap((segment, segmentIndex) =>
@@ -433,13 +436,16 @@ export function AggregatePanel({
               </p>
               <ul className="agg-legend">
                 {lines.map((line) => {
+                  const series = aggregateSeries.find(
+                    (item) => item.parameterId === line.parameterId,
+                  );
                   const input = aggregateInputs.find(
                     (item) => item.parameterId === line.parameterId,
                   );
                   const role = resolveParameterRole(
                     line.label,
                     line.parameterId,
-                    input?.role,
+                    series?.role ?? input?.role,
                   );
                   const method = input?.aggregateMethod ?? "avg";
                   const valueText = !line.hasRange

@@ -262,8 +262,7 @@ describe("aggregateAcrossMachines", () => {
     });
     expect(holdPlanToWindowEnd(held, domain.tMax)).toEqual(held);
 
-    // Hourly plan buckets place the last point at mid-bucket; without a hold
-    // the polyline stops well before the shared X domain end (~now).
+    // Plan emits at the sample time (not mid-bucket), then holds to tMax.
     const series = aggregateParameterSeries(
       {
         parameterId: "plan",
@@ -287,14 +286,43 @@ describe("aggregateAcrossMachines", () => {
       },
       domain,
     );
-    expect(series.points.length).toBeGreaterThanOrEqual(2);
-    expect(series.points.at(-1)).toEqual({
-      timestamp: new Date(domain.tMax).toISOString(),
-      value: 150,
-    });
-    const prior = series.points.at(-2);
-    expect(prior?.value).toBe(150);
-    expect(Date.parse(prior!.timestamp)).toBeLessThan(domain.tMax);
+    expect(series.points).toEqual([
+      { timestamp: "2026-11-23T10:05:00.000Z", value: 150 },
+      { timestamp: new Date(domain.tMax).toISOString(), value: 150 },
+    ]);
+    expect(series.role).toBe("plan");
+  });
+
+  it("emits plan change-points at sample times and collapses identical heartbeats", () => {
+    const series = aggregateParameterSeries(
+      {
+        parameterId: "plan",
+        label: "План",
+        unit: "бр",
+        rangeMin: 0,
+        rangeMax: 4000,
+        role: "plan",
+        aggregateMethod: "sum",
+        sampleIntervalSeconds: 3600,
+        machines: [
+          {
+            machineId: "A",
+            points: [
+              { timestamp: "2026-11-23T10:05:00.000Z", value: 0 },
+              { timestamp: "2026-11-23T10:20:00.000Z", value: 0 },
+              { timestamp: "2026-11-23T10:40:00.000Z", value: 2000 },
+              { timestamp: "2026-11-23T10:50:00.000Z", value: 2000 },
+            ],
+          },
+        ],
+      },
+      domain,
+    );
+    expect(series.points).toEqual([
+      { timestamp: "2026-11-23T10:05:00.000Z", value: 0 },
+      { timestamp: "2026-11-23T10:40:00.000Z", value: 2000 },
+      { timestamp: new Date(domain.tMax).toISOString(), value: 2000 },
+    ]);
   });
 
   it("does not hold non-plan metrics to tMax", () => {
