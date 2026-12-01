@@ -204,32 +204,60 @@ function combineMachineValues(
 }
 
 /**
- * Plan aggregate: each machine holds its latest target until replaced. Walk
- * sample times (not mid-bucket), recompute the cross-machine aggregate, and
- * emit only when that aggregate changes. Then hold the last level to tMax so
- * step-after rendering matches report (right-angle stairs + flat hold).
+ * Plan aggregate: always the cross-machine **sum** of each machine's held
+ * target (admin aggregate_method is ignored — same as report). Seed the last
+ * plan from before tMin so a window that starts after the plan sample still
+ * shows the live total (otherwise the line sits at 0 while report's Y 100%
+ * is sum of plans). Walk in-window sample times, emit on aggregate change,
+ * hold to tMax. Y 100% = sum of latest plans (aligned with report).
  */
 function aggregatePlanSeries(
   input: AggregateParamInput,
   timeDomain: { tMin: number; tMax: number },
 ): TrendSeriesInput {
   const { tMin, tMax } = timeDomain;
+  const method: AggregateMethod = "sum";
   const machineCount = input.machines.length;
 
   type PlanEvent = { t: number; machineId: string; value: number };
   const events: PlanEvent[] = [];
+  const current = new Map<string, number>();
+  const lastUpdate = new Map<string, number>();
+
   for (const machine of input.machines) {
+    let seed: FiniteSample | null = null;
     for (const sample of finiteSamples(machine.points)) {
-      if (sample.t < tMin || sample.t > tMax) continue;
+      if (sample.t < tMin) {
+        seed = sample;
+        continue;
+      }
+      if (sample.t > tMax) break;
       events.push({ t: sample.t, machineId: machine.machineId, value: sample.value });
+    }
+    if (seed) {
+      current.set(machine.machineId, seed.value);
+      lastUpdate.set(machine.machineId, seed.t);
     }
   }
   events.sort((a, b) => a.t - b.t || a.machineId.localeCompare(b.machineId));
 
-  const current = new Map<string, number>();
-  const lastUpdate = new Map<string, number>();
   const points: TrendSample[] = [];
   let lastEmitted: number | null = null;
+
+  const emitAt = (t: number) => {
+    const values = [...current.values()];
+    const lastByTime = [...current.entries()].map(([machineId, value]) => ({
+      t: lastUpdate.get(machineId) ?? t,
+      value,
+    }));
+    const value = combineMachineValues(method, values, lastByTime);
+    if (value == null) return;
+    if (lastEmitted != null && value === lastEmitted) return;
+    points.push({ timestamp: new Date(t).toISOString(), value });
+    lastEmitted = value;
+  };
+
+  if (current.size > 0) emitAt(tMin);
 
   let index = 0;
   while (index < events.length) {
@@ -240,24 +268,19 @@ function aggregatePlanSeries(
       lastUpdate.set(event.machineId, event.t);
       index += 1;
     }
-    const values = [...current.values()];
-    const lastByTime = [...current.entries()].map(([machineId, value]) => ({
-      t: lastUpdate.get(machineId) ?? t,
-      value,
-    }));
-    const value = combineMachineValues(input.aggregateMethod, values, lastByTime);
-    if (value == null) continue;
-    if (lastEmitted != null && value === lastEmitted) continue;
-    points.push({ timestamp: new Date(t).toISOString(), value });
-    lastEmitted = value;
+    emitAt(t);
   }
 
-  const displayRange = aggregateDisplayRange(
-    input.aggregateMethod,
-    input.rangeMin,
-    input.rangeMax,
-    machineCount,
-  );
+  let planTotal = 0;
+  for (const machine of input.machines) {
+    const lastPlan = lastPlanOf(machine.points);
+    if (!lastPlan || lastPlan.value <= 0) continue;
+    planTotal += lastPlan.value;
+  }
+
+  const displayRange = aggregateDisplayRange(method, input.rangeMin, input.rangeMax, machineCount, {
+    reportPlanTotal: planTotal > 0 ? planTotal : null,
+  });
 
   return {
     parameterId: input.parameterId,
@@ -320,7 +343,7 @@ export function aggregateParameterSeries(
     );
   }
   if (role === "plan") {
-    return aggregatePlanSeries(input, timeDomain);
+    return aggregatePlanSeries({ ...input, aggregateMethod: "sum" }, timeDomain);
   }
 
   const bucketMs = bucketMsFor(input.sampleIntervalSeconds);

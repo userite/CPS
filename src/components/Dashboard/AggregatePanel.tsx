@@ -185,7 +185,10 @@ export function AggregatePanel({
           rangeMax: item.rangeMax,
           color: item.color,
           role: item.role,
-          aggregateMethod: role === "report" || role === "formula" ? "sum" : item.aggregateMethod,
+          aggregateMethod:
+            role === "plan" || role === "report" || role === "formula"
+              ? "sum"
+              : item.aggregateMethod,
           sampleIntervalSeconds: item.sampleIntervalSeconds,
           machines: machineSlices,
           planByMachine,
@@ -476,7 +479,10 @@ export function AggregatePanel({
             <ul className="agg-param-list">
               {catalog.map((item) => {
                 const role = resolveParameterRole(item.label, item.parameterId, item.role);
-                const method = role === "report" || role === "formula" ? "sum" : item.aggregateMethod;
+                const method =
+                  role === "plan" || role === "report" || role === "formula"
+                    ? "sum"
+                    : item.aggregateMethod;
                 return (
                   <li key={item.parameterId}>
                     <label className="agg-check">

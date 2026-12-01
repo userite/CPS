@@ -291,6 +291,67 @@ describe("aggregateAcrossMachines", () => {
       { timestamp: new Date(domain.tMax).toISOString(), value: 150 },
     ]);
     expect(series.role).toBe("plan");
+    expect(series.rangeMax).toBe(150);
+  });
+
+  it("sums plans across machines even when aggregateMethod is last", () => {
+    const series = aggregateParameterSeries(
+      {
+        parameterId: "plan",
+        label: "План",
+        unit: "бр",
+        rangeMin: 0,
+        rangeMax: 100,
+        role: "plan",
+        aggregateMethod: "last",
+        sampleIntervalSeconds: 3600,
+        machines: [
+          {
+            machineId: "A",
+            points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 100 }],
+          },
+          {
+            machineId: "B",
+            points: [{ timestamp: "2026-11-23T10:06:00.000Z", value: 50 }],
+          },
+        ],
+      },
+      domain,
+    );
+    // Must be 150 (sum), not 50 (chronologically last machine).
+    expect(series.points.at(-1)?.value).toBe(150);
+    expect(series.rangeMax).toBe(150);
+  });
+
+  it("carries pre-window plan targets into the window as a cross-machine sum", () => {
+    const series = aggregateParameterSeries(
+      {
+        parameterId: "plan",
+        label: "План",
+        unit: "бр",
+        rangeMin: 0,
+        rangeMax: 100,
+        role: "plan",
+        aggregateMethod: "avg",
+        sampleIntervalSeconds: 3600,
+        machines: [
+          {
+            machineId: "A",
+            points: [{ timestamp: "2026-11-23T09:50:00.000Z", value: 100 }],
+          },
+          {
+            machineId: "B",
+            points: [{ timestamp: "2026-11-23T09:55:00.000Z", value: 50 }],
+          },
+        ],
+      },
+      domain,
+    );
+    expect(series.points).toEqual([
+      { timestamp: new Date(domain.tMin).toISOString(), value: 150 },
+      { timestamp: new Date(domain.tMax).toISOString(), value: 150 },
+    ]);
+    expect(series.rangeMax).toBe(150);
   });
 
   it("emits plan change-points at sample times and collapses identical heartbeats", () => {
