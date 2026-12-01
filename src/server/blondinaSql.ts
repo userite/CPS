@@ -12,6 +12,7 @@ import {
   rangeFromStates,
 } from "../domain/normalizeParameterStates";
 import { resolveParameterRole, type ParameterStateDef } from "../domain/parameterRole";
+import { withStatusCarryForward } from "../domain/statusTimeline";
 import { effectiveSampleIntervalMs } from "../config/dashboard";
 import {
   BlondinaInputError,
@@ -1027,6 +1028,30 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
           },
         ]),
       );
+      const statusCarryQuery = await pool
+        .request()
+        .input("since", sql.DateTime2, since)
+        .query<{
+          machineId: string;
+          parameterId: string;
+          statusValue: number;
+        }>(`
+          SELECT e.machine_id AS machineId, e.parameter_id AS parameterId,
+                 e.status_value AS statusValue
+          FROM dbo.cps_status_event e
+          INNER JOIN (
+            SELECT machine_id, parameter_id, MAX(id) AS maxId
+            FROM dbo.cps_status_event
+            WHERE kind = N'status_change' AND created_at < @since
+            GROUP BY machine_id, parameter_id
+          ) latest ON latest.maxId = e.id
+        `);
+      const statusCarryByKey = new Map(
+        statusCarryQuery.recordset.map((row) => [
+          `${String(row.machineId)}\0${String(row.parameterId)}`,
+          Number(row.statusValue),
+        ]),
+      );
       const statusEventQuery = await pool
         .request()
         .input("since", sql.DateTime2, since)
@@ -1070,6 +1095,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
           createdAt: iso(row.createdAt),
         };
       });
+      const sinceIso = iso(since);
       return {
         machines: machines.recordset.map((machine) => {
           const machineId = String(machine.id);
@@ -1079,6 +1105,29 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
               const parameterId = String(link.parameterId);
               const label = String(link.label);
               const unit = String(link.unit ?? "");
+              const role = resolveParameterRole(label, parameterId, link.role);
+              const measurementPoints = samples.recordset
+                .filter(
+                  (sample) => sample.machineId === machine.id && sample.parameterId === parameterId,
+                )
+                .map((sample) => ({
+                  timestamp: iso(sample.measuredAt),
+                  value: sample.value == null ? null : Number(sample.value),
+                }));
+              const statusKey = `${machineId}\0${parameterId}`;
+              const carryValue = statusCarryByKey.get(statusKey);
+              const inWindowStatusChanges = statusEvents
+                .filter(
+                  (event) =>
+                    event.machineId === machineId &&
+                    event.parameterId === parameterId &&
+                    event.kind === "status_change",
+                )
+                .map((event) => ({ timestamp: event.createdAt, value: event.value }));
+              const points =
+                role === "status" && (inWindowStatusChanges.length > 0 || carryValue != null)
+                  ? withStatusCarryForward(inWindowStatusChanges, carryValue, sinceIso)
+                  : measurementPoints;
               return {
                 parameterId,
                 label,
@@ -1086,7 +1135,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
                 rangeMin: link.rangeMin == null ? null : Number(link.rangeMin),
                 rangeMax: link.rangeMax == null ? null : Number(link.rangeMax),
                 color: link.color == null ? null : String(link.color),
-                role: resolveParameterRole(label, parameterId, link.role),
+                role,
                 aggregateMethod: resolveAggregateMethod(
                   label,
                   parameterId,
@@ -1099,14 +1148,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
                     : Number(link.sampleIntervalSeconds),
                 formula: link.formula == null ? null : String(link.formula),
                 states: statesMap.get(parameterId) ?? [],
-                points: samples.recordset
-                  .filter(
-                    (sample) => sample.machineId === machine.id && sample.parameterId === parameterId,
-                  )
-                  .map((sample) => ({
-                    timestamp: iso(sample.measuredAt),
-                    value: sample.value == null ? null : Number(sample.value),
-                  })),
+                points,
               };
             });
           const latest = latestByMachine.get(machineId);

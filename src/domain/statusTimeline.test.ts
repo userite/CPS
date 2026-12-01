@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { TREND_VIEW, trendXOf } from "./machineTrend";
 import { chartsOnLinear, resolveParameterRole } from "./parameterRole";
-import { buildStatusStrip, latestStatusOf } from "./statusTimeline";
+import { buildStatusStrip, latestStatusOf, withStatusCarryForward } from "./statusTimeline";
 
 describe("status timeline", () => {
   const states = [
@@ -113,5 +113,41 @@ describe("status timeline", () => {
     );
     expect(strip?.segments.map((segment) => segment.label)).toEqual(["авария", "работи"]);
     expect(strip?.segments.at(-1)?.color).toBe("#3ddc97");
+  });
+
+  it("carry-forward keeps prior status so a new mid-window change only appends a tip", () => {
+    const windowStart = "2026-11-26T12:00:00.000Z";
+    const tMin = Date.parse(windowStart);
+    const tMax = Date.parse("2026-11-26T13:00:00.000Z");
+    // Pre-window "работи" was painting the full strip via manualStatus alone; after Авария
+    // the series only had the new tip unless we carry the prior value into the window.
+    const points = withStatusCarryForward(
+      [{ timestamp: "2026-11-26T12:55:00.000Z", value: 1 }],
+      0,
+      windowStart,
+    );
+    expect(points.map((point) => point.value)).toEqual([0, 1]);
+    const strip = buildStatusStrip(
+      "status",
+      "Статус",
+      states,
+      points,
+      tMin,
+      tMax,
+      { value: 1, updatedAt: "2026-11-26T12:55:00.000Z" },
+    );
+    expect(strip?.segments.map((segment) => segment.label)).toEqual(["работи", "авария"]);
+    expect(strip?.segments[0]?.start).toBe(new Date(tMin).toISOString());
+    expect(strip?.segments.at(-1)?.color).toBe("#e53935");
+  });
+
+  it("does not duplicate carry when the first in-window sample is already at the start", () => {
+    const windowStart = "2026-11-26T12:00:00.000Z";
+    const points = withStatusCarryForward(
+      [{ timestamp: windowStart, value: 0 }],
+      1,
+      windowStart,
+    );
+    expect(points).toEqual([{ timestamp: windowStart, value: 0 }]);
   });
 });
