@@ -298,4 +298,32 @@ describe("blondina", () => {
     expect(reading.statusEvents.some((event) => event.comment === "прогнозно 2 часа")).toBe(true);
     db.close();
   });
+
+  it("carries pre-window status into the strip so a new change keeps prior history", () => {
+    const db = openBlondina(":memory:");
+    db.createParameter({
+      id: "machine_status",
+      label: "Състояние",
+      role: "status",
+      states: [
+        { value: 0, label: "работи", color: "#3ddc97" },
+        { value: 1, label: "авария", color: "#e53935" },
+      ],
+      machineIds: ["LATHE_01"],
+    });
+
+    const windowMs = 60 * 60_000;
+    const beforeWindow = new Date(Date.now() - 2 * 60 * 60_000);
+    const nearEnd = new Date(Date.now() - 2 * 60_000);
+
+    db.setMachineStatus({ machineId: "LATHE_01", value: 0 }, beforeWindow);
+    db.setMachineStatus({ machineId: "LATHE_01", value: 1 }, nearEnd);
+
+    const reading = db.readDashboard(windowMs);
+    const machine = reading.machines.find((row) => row.id === "LATHE_01");
+    const statusPoints = machine?.series.find((s) => s.parameterId === "machine_status")?.points ?? [];
+    expect(statusPoints.map((point) => point.value)).toEqual([0, 1]);
+    expect(machine?.manualStatus?.label).toBe("авария");
+    db.close();
+  });
 });
