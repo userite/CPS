@@ -742,6 +742,46 @@
   height: 100%;
 }
 
+.agg-machine-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem 0.7rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  align-content: stretch;
+}
+
+.agg-machine-chart {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.25rem 0.2rem 0.15rem;
+  border: 1px solid var(--card-border);
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.agg-machine-chart-title {
+  margin: 0 0 0.2rem;
+  padding: 0 0.15rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agg-machine-chart .agg-plot {
+  min-height: 6.5rem;
+}
+
+.agg-machine-chart .agg-readout {
+  font-size: 0.68rem;
+  min-height: 1rem;
+}
+
 .agg-plot {
   display: grid;
   grid-template-columns: 2.3rem minmax(0, 1fr);
@@ -751,6 +791,10 @@
   min-height: 10rem;
   width: 100%;
   height: 100%;
+}
+
+.agg-plot.agg-plot-compact {
+  min-height: 6.5rem;
 }
 
 .agg-plot.agg-plot-values {
@@ -1015,6 +1059,10 @@
 
 @media (max-width: 800px) {
   .chart-grid { grid-template-columns: 1fr; }
+
+  .agg-machine-grid {
+    grid-template-columns: 1fr;
+  }
 
   .agg-body {
     grid-template-columns: 1fr;

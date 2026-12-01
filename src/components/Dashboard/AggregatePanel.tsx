@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { aggregateChartParamsStorageKey } from "../../config/dashboard";
 import {
   buildAggregateSeries,
+  parseAggregateSeriesId,
   type AggregateParamInput,
   type MachineSeriesSlice,
 } from "../../domain/aggregateAcrossMachines";
-import { AGGREGATE_METHOD_LABELS } from "../../domain/aggregateMethod";
 import { chartTimeTicks } from "../../domain/chartTimeTicks";
 import { formatNumber, formatTime } from "../../domain/format";
 import type { FormulaSeriesLookup } from "../../domain/formulaEval";
@@ -16,7 +16,9 @@ import {
   guideY,
   splitOutsideRuns,
   toStepAfterPoints,
+  type TrendLine,
   type TrendPoint,
+  type TrendSeriesInput,
 } from "../../domain/machineTrend";
 import { resolveParameterRole } from "../../domain/parameterRole";
 import {
@@ -40,7 +42,7 @@ function pointsOf(segment: TrendPoint[]): string {
   return segment.map((point) => `${point.x},${point.y}`).join(" ");
 }
 
-/** Metric / plan / report with numeric bounds (status stays on the strip only). */
+/** Metric / plan / report / formula with numeric bounds (status stays on the strip only). */
 function isAggregateCatalogSeries(series: DashboardSeries): boolean {
   const role = resolveParameterRole(series.label, series.parameterId, series.role);
   if (role === "status") return false;
@@ -72,12 +74,28 @@ function catalogFromMachines(machines: DashboardMachine[]): DashboardSeries[] {
       if (!byId.has(series.parameterId)) byId.set(series.parameterId, series);
     }
   }
-  return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label, "bg"));
+  return [...byId.values()].sort((a, b) => {
+    const roleA = resolveParameterRole(a.label, a.parameterId, a.role);
+    const roleB = resolveParameterRole(b.label, b.parameterId, b.role);
+    // Formula params first — main use of the big chart — then free choice A–Z.
+    if (roleA === "formula" && roleB !== "formula") return -1;
+    if (roleB === "formula" && roleA !== "formula") return 1;
+    return a.label.localeCompare(b.label, "bg");
+  });
+}
+
+function defaultSelectedIds(catalog: DashboardSeries[]): string[] {
+  const formulas = catalog.filter(
+    (item) => resolveParameterRole(item.label, item.parameterId, item.role) === "formula",
+  );
+  if (formulas.length > 0) return [formulas[0]!.parameterId];
+  if (catalog.length === 0) return [];
+  return catalog.slice(0, Math.min(2, catalog.length)).map((item) => item.parameterId);
 }
 
 export function AggregatePanel({
   machines,
-  orderedIds,
+  orderedIds: _orderedIds,
   timeDomain,
   statusEvents = [],
 }: {
@@ -90,16 +108,13 @@ export function AggregatePanel({
   const catalogIds = useMemo(() => catalog.map((item) => item.parameterId), [catalog]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [hydrated, setHydrated] = useState(false);
-  const [hover, setHover] = useState<{ point: TrendPoint; label: string; unit: string } | null>(
-    null,
-  );
 
   useEffect(() => {
     const stored = readStoredSelection();
     if (stored && stored.length > 0) {
       setSelectedIds(stored);
-    } else if (catalogIds.length > 0) {
-      setSelectedIds(catalogIds.slice(0, Math.min(2, catalogIds.length)));
+    } else {
+      setSelectedIds(defaultSelectedIds(catalog));
     }
     setHydrated(true);
     // Hydrate once from localStorage / first catalog snapshot.
@@ -136,7 +151,11 @@ export function AggregatePanel({
       for (const series of machine.series) {
         const role = resolveParameterRole(series.label, series.parameterId, series.role);
         if (role === "formula" || role === "status") continue;
-        const slice = { machineId: machine.id, points: series.points };
+        const slice = {
+          machineId: machine.id,
+          machineName: machine.name,
+          points: series.points,
+        };
         add(series.parameterId.toLowerCase(), slice);
         if (role === "plan" || role === "report") add(role, slice);
         if (
@@ -165,7 +184,13 @@ export function AggregatePanel({
         const machineSlices = machines.flatMap((machine) => {
           const series = machine.series.find((row) => row.parameterId === item.parameterId);
           if (!series) return [];
-          return [{ machineId: machine.id, points: series.points }];
+          return [
+            {
+              machineId: machine.id,
+              machineName: machine.name,
+              points: series.points,
+            },
+          ];
         });
         const planByMachine =
           role === "report"
@@ -174,7 +199,13 @@ export function AggregatePanel({
                   (row) => resolveParameterRole(row.label, row.parameterId, row.role) === "plan",
                 );
                 if (!plan) return [];
-                return [{ machineId: machine.id, points: plan.points }];
+                return [
+                  {
+                    machineId: machine.id,
+                    machineName: machine.name,
+                    points: plan.points,
+                  },
+                ];
               })
             : undefined;
         return {
@@ -185,10 +216,7 @@ export function AggregatePanel({
           rangeMax: item.rangeMax,
           color: item.color,
           role: item.role,
-          aggregateMethod:
-            role === "plan" || role === "report" || role === "formula"
-              ? "sum"
-              : item.aggregateMethod,
+          aggregateMethod: item.aggregateMethod,
           sampleIntervalSeconds: item.sampleIntervalSeconds,
           machines: machineSlices,
           planByMachine,
@@ -203,34 +231,27 @@ export function AggregatePanel({
     [aggregateInputs, timeDomain],
   );
 
-  const { lines, frameMin, frameMax } = useMemo(
-    () => buildMachineTrend(aggregateSeries, orderedIds, timeDomain),
-    [aggregateSeries, orderedIds, timeDomain],
+  const chartOrderedIds = useMemo(
+    () => aggregateSeries.map((item) => item.parameterId),
+    [aggregateSeries],
   );
+
+  const selectedFormulaOnly = useMemo(() => {
+    if (selectedIds.length !== 1) return false;
+    const item = catalog.find((row) => row.parameterId === selectedIds[0]);
+    if (!item) return false;
+    return resolveParameterRole(item.label, item.parameterId, item.role) === "formula";
+  }, [catalog, selectedIds]);
 
   const rangeEvents = useMemo(
     () => mergeDashboardEvents([], statusEvents),
     [statusEvents],
   );
 
-  const plotted = lines.some((line) => line.plotted);
-  const y0 = guideY(0, frameMin, frameMax);
-  const y100 = guideY(100, frameMin, frameMax);
   const xTicks = useMemo(
     () => chartTimeTicks(timeDomain.tMin, timeDomain.tMax),
     [timeDomain.tMin, timeDomain.tMax],
   );
-  const scaleY = AGGREGATE_VIEW.h / TREND_VIEW.h;
-  /** One selected param → Y shows real range values, not %. */
-  const valueAxis = aggregateSeries.length === 1 ? aggregateSeries[0] : null;
-  const yTopLabel =
-    valueAxis && valueAxis.rangeMax != null
-      ? `${formatNumber(valueAxis.rangeMax)}${valueAxis.unit ? ` ${valueAxis.unit}` : ""}`
-      : "100%";
-  const yBottomLabel =
-    valueAxis && valueAxis.rangeMin != null
-      ? `${formatNumber(valueAxis.rangeMin)}${valueAxis.unit ? ` ${valueAxis.unit}` : ""}`
-      : "0%";
 
   function toggle(parameterId: string): void {
     setSelectedIds((prev) =>
@@ -244,7 +265,10 @@ export function AggregatePanel({
     <section className="agg-panel" aria-label="Обща графика по параметри">
       <header className="agg-head">
         <h2>Общо през машините</h2>
-        <p>Избраните параметри се комбинират по метода от администрацията (aggregate_method).</p>
+        <p>
+          Избраните параметри се чертаят отделно по машина (без сума през машините). Формулите са
+          основният случай; останалите параметри също може да се маркират свободно.
+        </p>
       </header>
       <div className="agg-body">
         <aside className="agg-events" aria-label="Последни събития">
@@ -281,194 +305,22 @@ export function AggregatePanel({
         <div className="agg-chart">
           {selectedIds.length === 0 ? (
             <p className="agg-empty">Маркирайте параметър отдясно.</p>
-          ) : !plotted ? (
-            <p className="agg-empty">Няма данни за избраните параметри в прозореца.</p>
+          ) : selectedFormulaOnly ? (
+            <FormulaMachineCharts
+              series={aggregateSeries}
+              inputs={aggregateInputs}
+              orderedIds={chartOrderedIds}
+              timeDomain={timeDomain}
+              xTicks={xTicks}
+            />
           ) : (
-            <>
-              <div className={`agg-plot${valueAxis ? " agg-plot-values" : ""}`}>
-                <div className="agg-yaxis" aria-hidden="true">
-                  <span style={{ top: `${(y100 / TREND_VIEW.h) * 100}%` }}>{yTopLabel}</span>
-                  <span style={{ top: `${(y0 / TREND_VIEW.h) * 100}%` }}>{yBottomLabel}</span>
-                </div>
-                <svg
-                  className="agg-svg"
-                  viewBox={`0 0 ${AGGREGATE_VIEW.w} ${AGGREGATE_VIEW.h}`}
-                  role="img"
-                  aria-label="Обща линейна графика"
-                  preserveAspectRatio="none"
-                  onMouseLeave={() => setHover(null)}
-                >
-                  <g transform={`scale(1 ${scaleY})`}>
-                    <line className="trend-guide" x1={AXIS_ORIGIN_X} x2={AXIS_RIGHT_X} y1={y0} y2={y0} />
-                    <line className="trend-guide" x1={AXIS_ORIGIN_X} x2={AXIS_RIGHT_X} y1={y100} y2={y100} />
-                    <line
-                      className="agg-yaxis-line"
-                      x1={AXIS_ORIGIN_X}
-                      x2={AXIS_ORIGIN_X}
-                      y1={AXIS_TOP_Y}
-                      y2={AXIS_ORIGIN_Y}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <line
-                      className="agg-xaxis"
-                      x1={AXIS_ORIGIN_X}
-                      x2={AXIS_RIGHT_X}
-                      y1={AXIS_ORIGIN_Y}
-                      y2={AXIS_ORIGIN_Y}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <line
-                      className="agg-ytick-mark"
-                      x1={AXIS_ORIGIN_X}
-                      x2={AXIS_ORIGIN_X + Y_TICK_LEN}
-                      y1={y100}
-                      y2={y100}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <line
-                      className="agg-ytick-mark"
-                      x1={AXIS_ORIGIN_X}
-                      x2={AXIS_ORIGIN_X + Y_TICK_LEN}
-                      y1={y0}
-                      y2={y0}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    {xTicks.map((tick) => (
-                      <line
-                        key={`xtick-${tick.t}`}
-                        className="agg-xtick-mark"
-                        x1={tick.x}
-                        x2={tick.x}
-                        y1={AXIS_ORIGIN_Y - X_TICK_LEN}
-                        y2={AXIS_ORIGIN_Y}
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    ))}
-                    {lines.map((line) => {
-                      const series = aggregateSeries.find(
-                        (item) => item.parameterId === line.parameterId,
-                      );
-                      const input = aggregateInputs.find(
-                        (item) => item.parameterId === line.parameterId,
-                      );
-                      const role = resolveParameterRole(
-                        line.label,
-                        line.parameterId,
-                        series?.role ?? input?.role,
-                      );
-                      const stepLine = role === "plan" || role === "report";
-                      return line.segments.flatMap((segment, segmentIndex) =>
-                        splitOutsideRuns(stepLine ? toStepAfterPoints(segment) : segment).map(
-                          (run, runIndex) => {
-                            const stroke = run.outside ? OUT_OF_RANGE_COLOR : line.color;
-                            const key = `${line.parameterId}-${segmentIndex}-${runIndex}`;
-                            if (run.points.length >= 2) {
-                              return (
-                                <polyline
-                                  key={key}
-                                  points={pointsOf(run.points)}
-                                  fill="none"
-                                  stroke={stroke}
-                                  strokeWidth="0.9"
-                                  vectorEffect="non-scaling-stroke"
-                                />
-                              );
-                            }
-                            if (run.outside) return null;
-                            return (
-                              <circle
-                                key={key}
-                                cx={run.points[0].x}
-                                cy={run.points[0].y}
-                                r="0.6"
-                                fill={stroke}
-                              />
-                            );
-                          },
-                        ),
-                      );
-                    })}
-                    {lines.flatMap((line) =>
-                      line.segments.flat().map((point) => (
-                        <circle
-                          key={`hit-${line.parameterId}-${point.timestamp}`}
-                          className="trend-hit"
-                          cx={point.x}
-                          cy={point.y}
-                          r="3.2"
-                          onMouseEnter={() =>
-                            setHover({ point, label: line.label, unit: line.unit })
-                          }
-                        >
-                          <title>
-                            {valueAxis
-                              ? `${line.label}: ${formatNumber(point.value)} ${line.unit} · ${formatTime(point.timestamp)}`
-                              : `${line.label}: ${formatNumber(point.value)} ${line.unit} · ${formatNumber(point.percent)}% · ${formatTime(point.timestamp)}`}
-                          </title>
-                        </circle>
-                      )),
-                    )}
-                  </g>
-                </svg>
-                <div className="agg-xticks" aria-hidden="true">
-                  {xTicks.map((tick) => (
-                    <span
-                      key={`xlabel-${tick.t}`}
-                      className="agg-xtick-label"
-                      style={{ left: `${(tick.x / TREND_VIEW.w) * 100}%` }}
-                    >
-                      {tick.label}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <p className="agg-readout">
-                {hover
-                  ? hover.point.outside
-                    ? `${hover.label}: извън границите`
-                    : valueAxis
-                      ? `${hover.label}: ${formatNumber(hover.point.value)} ${hover.unit}`
-                      : `${hover.label}: ${formatNumber(hover.point.value)} ${hover.unit} · ${formatNumber(hover.point.percent)}%`
-                  : "\u00a0"}
-              </p>
-              <ul className="agg-legend">
-                {lines.map((line) => {
-                  const series = aggregateSeries.find(
-                    (item) => item.parameterId === line.parameterId,
-                  );
-                  const input = aggregateInputs.find(
-                    (item) => item.parameterId === line.parameterId,
-                  );
-                  const role = resolveParameterRole(
-                    line.label,
-                    line.parameterId,
-                    series?.role ?? input?.role,
-                  );
-                  const method = input?.aggregateMethod ?? "avg";
-                  const valueText = !line.hasRange
-                    ? "без граници"
-                    : valueAxis
-                      ? line.lastValue == null
-                        ? "няма данни"
-                        : `${formatNumber(line.lastValue)}${line.unit ? ` ${line.unit}` : ""}`
-                      : line.lastPercent == null
-                        ? "няма данни"
-                        : `${formatNumber(line.lastPercent)}%`;
-                  return (
-                    <li key={line.parameterId}>
-                      <i style={{ background: line.color }} aria-hidden="true" />
-                      <span>{line.label}</span>
-                      <span className="trend-legend-value">
-                        {role === "formula" ? "формула" : AGGREGATE_METHOD_LABELS[method]}
-                        {" · "}
-                        {valueText}
-                        {line.outside ? " · извън" : ""}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
+            <CombinedAggregateChart
+              series={aggregateSeries}
+              inputs={aggregateInputs}
+              orderedIds={chartOrderedIds}
+              timeDomain={timeDomain}
+              xTicks={xTicks}
+            />
           )}
         </div>
         <aside className="agg-params">
@@ -479,10 +331,6 @@ export function AggregatePanel({
             <ul className="agg-param-list">
               {catalog.map((item) => {
                 const role = resolveParameterRole(item.label, item.parameterId, item.role);
-                const method =
-                  role === "plan" || role === "report" || role === "formula"
-                    ? "sum"
-                    : item.aggregateMethod;
                 return (
                   <li key={item.parameterId}>
                     <label className="agg-check">
@@ -496,9 +344,7 @@ export function AggregatePanel({
                         <span className="agg-check-meta">
                           {item.parameterId}
                           {" · "}
-                          {role === "formula"
-                            ? "формула"
-                            : AGGREGATE_METHOD_LABELS[method]}
+                          {role === "formula" ? "формула · по машина" : "по машина"}
                           {role === "report" ? " · след план" : ""}
                         </span>
                       </span>
@@ -511,6 +357,268 @@ export function AggregatePanel({
         </aside>
       </div>
     </section>
+  );
+}
+
+function FormulaMachineCharts({
+  series,
+  inputs,
+  orderedIds,
+  timeDomain,
+  xTicks,
+}: {
+  series: TrendSeriesInput[];
+  inputs: AggregateParamInput[];
+  orderedIds: string[];
+  timeDomain: { tMin: number; tMax: number };
+  xTicks: ReturnType<typeof chartTimeTicks>;
+}) {
+  if (series.length === 0) {
+    return <p className="agg-empty">Няма машини с този параметър.</p>;
+  }
+  return (
+    <div className="agg-machine-grid" role="group" aria-label="Графики по машини">
+      {series.map((item) => (
+        <article key={item.parameterId} className="agg-machine-chart">
+          <h3 className="agg-machine-chart-title">{item.label}</h3>
+          <CombinedAggregateChart
+            series={[item]}
+            inputs={inputs}
+            orderedIds={orderedIds}
+            timeDomain={timeDomain}
+            xTicks={xTicks}
+            compact
+          />
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function CombinedAggregateChart({
+  series,
+  inputs,
+  orderedIds,
+  timeDomain,
+  xTicks,
+  compact = false,
+}: {
+  series: TrendSeriesInput[];
+  inputs: AggregateParamInput[];
+  orderedIds: string[];
+  timeDomain: { tMin: number; tMax: number };
+  xTicks: ReturnType<typeof chartTimeTicks>;
+  compact?: boolean;
+}) {
+  const [hover, setHover] = useState<{ point: TrendPoint; label: string; unit: string } | null>(
+    null,
+  );
+  const { lines, frameMin, frameMax } = useMemo(
+    () => buildMachineTrend(series, orderedIds, timeDomain),
+    [series, orderedIds, timeDomain],
+  );
+
+  const plotted = lines.some((line) => line.plotted);
+  const y0 = guideY(0, frameMin, frameMax);
+  const y100 = guideY(100, frameMin, frameMax);
+  const scaleY = AGGREGATE_VIEW.h / TREND_VIEW.h;
+  /** One series on this plot → Y shows real range values, not %. */
+  const valueAxis = series.length === 1 ? series[0]! : null;
+  const yTopLabel =
+    valueAxis && valueAxis.rangeMax != null
+      ? `${formatNumber(valueAxis.rangeMax)}${valueAxis.unit ? ` ${valueAxis.unit}` : ""}`
+      : "100%";
+  const yBottomLabel =
+    valueAxis && valueAxis.rangeMin != null
+      ? `${formatNumber(valueAxis.rangeMin)}${valueAxis.unit ? ` ${valueAxis.unit}` : ""}`
+      : "0%";
+
+  if (!plotted) {
+    return <p className="agg-empty">Няма данни за избраните параметри в прозореца.</p>;
+  }
+
+  return (
+    <>
+      <div className={`agg-plot${valueAxis ? " agg-plot-values" : ""}${compact ? " agg-plot-compact" : ""}`}>
+        <div className="agg-yaxis" aria-hidden="true">
+          <span style={{ top: `${(y100 / TREND_VIEW.h) * 100}%` }}>{yTopLabel}</span>
+          <span style={{ top: `${(y0 / TREND_VIEW.h) * 100}%` }}>{yBottomLabel}</span>
+        </div>
+        <svg
+          className="agg-svg"
+          viewBox={`0 0 ${AGGREGATE_VIEW.w} ${AGGREGATE_VIEW.h}`}
+          role="img"
+          aria-label="Обща линейна графика"
+          preserveAspectRatio="none"
+          onMouseLeave={() => setHover(null)}
+        >
+          <g transform={`scale(1 ${scaleY})`}>
+            <line className="trend-guide" x1={AXIS_ORIGIN_X} x2={AXIS_RIGHT_X} y1={y0} y2={y0} />
+            <line className="trend-guide" x1={AXIS_ORIGIN_X} x2={AXIS_RIGHT_X} y1={y100} y2={y100} />
+            <line
+              className="agg-yaxis-line"
+              x1={AXIS_ORIGIN_X}
+              x2={AXIS_ORIGIN_X}
+              y1={AXIS_TOP_Y}
+              y2={AXIS_ORIGIN_Y}
+              vectorEffect="non-scaling-stroke"
+            />
+            <line
+              className="agg-xaxis"
+              x1={AXIS_ORIGIN_X}
+              x2={AXIS_RIGHT_X}
+              y1={AXIS_ORIGIN_Y}
+              y2={AXIS_ORIGIN_Y}
+              vectorEffect="non-scaling-stroke"
+            />
+            <line
+              className="agg-ytick-mark"
+              x1={AXIS_ORIGIN_X}
+              x2={AXIS_ORIGIN_X + Y_TICK_LEN}
+              y1={y100}
+              y2={y100}
+              vectorEffect="non-scaling-stroke"
+            />
+            <line
+              className="agg-ytick-mark"
+              x1={AXIS_ORIGIN_X}
+              x2={AXIS_ORIGIN_X + Y_TICK_LEN}
+              y1={y0}
+              y2={y0}
+              vectorEffect="non-scaling-stroke"
+            />
+            {xTicks.map((tick) => (
+              <line
+                key={`xtick-${tick.t}`}
+                className="agg-xtick-mark"
+                x1={tick.x}
+                x2={tick.x}
+                y1={AXIS_ORIGIN_Y - X_TICK_LEN}
+                y2={AXIS_ORIGIN_Y}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+            {lines.map((line) => {
+              const role = lineRole(line, series, inputs);
+              const stepLine = role === "plan" || role === "report";
+              return line.segments.flatMap((segment, segmentIndex) =>
+                splitOutsideRuns(stepLine ? toStepAfterPoints(segment) : segment).map(
+                  (run, runIndex) => {
+                    const stroke = run.outside ? OUT_OF_RANGE_COLOR : line.color;
+                    const key = `${line.parameterId}-${segmentIndex}-${runIndex}`;
+                    if (run.points.length >= 2) {
+                      return (
+                        <polyline
+                          key={key}
+                          points={pointsOf(run.points)}
+                          fill="none"
+                          stroke={stroke}
+                          strokeWidth="0.9"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      );
+                    }
+                    if (run.outside) return null;
+                    return (
+                      <circle
+                        key={key}
+                        cx={run.points[0]!.x}
+                        cy={run.points[0]!.y}
+                        r="0.6"
+                        fill={stroke}
+                      />
+                    );
+                  },
+                ),
+              );
+            })}
+            {lines.flatMap((line) =>
+              line.segments.flat().map((point) => (
+                <circle
+                  key={`hit-${line.parameterId}-${point.timestamp}`}
+                  className="trend-hit"
+                  cx={point.x}
+                  cy={point.y}
+                  r="3.2"
+                  onMouseEnter={() =>
+                    setHover({ point, label: line.label, unit: line.unit })
+                  }
+                >
+                  <title>
+                    {valueAxis
+                      ? `${line.label}: ${formatNumber(point.value)} ${line.unit} · ${formatTime(point.timestamp)}`
+                      : `${line.label}: ${formatNumber(point.value)} ${line.unit} · ${formatNumber(point.percent)}% · ${formatTime(point.timestamp)}`}
+                  </title>
+                </circle>
+              )),
+            )}
+          </g>
+        </svg>
+        <div className="agg-xticks" aria-hidden="true">
+          {xTicks.map((tick) => (
+            <span
+              key={`xlabel-${tick.t}`}
+              className="agg-xtick-label"
+              style={{ left: `${(tick.x / TREND_VIEW.w) * 100}%` }}
+            >
+              {tick.label}
+            </span>
+          ))}
+        </div>
+      </div>
+      <p className="agg-readout">
+        {hover
+          ? hover.point.outside
+            ? `${hover.label}: извън границите`
+            : valueAxis
+              ? `${hover.label}: ${formatNumber(hover.point.value)} ${hover.unit}`
+              : `${hover.label}: ${formatNumber(hover.point.value)} ${hover.unit} · ${formatNumber(hover.point.percent)}%`
+          : "\u00a0"}
+      </p>
+      {!compact && (
+        <ul className="agg-legend">
+          {lines.map((line) => {
+            const role = lineRole(line, series, inputs);
+            const valueText = !line.hasRange
+              ? "без граници"
+              : valueAxis
+                ? line.lastValue == null
+                  ? "няма данни"
+                  : `${formatNumber(line.lastValue)}${line.unit ? ` ${line.unit}` : ""}`
+                : line.lastPercent == null
+                  ? "няма данни"
+                  : `${formatNumber(line.lastPercent)}%`;
+            return (
+              <li key={line.parameterId}>
+                <i style={{ background: line.color }} aria-hidden="true" />
+                <span>{line.label}</span>
+                <span className="trend-legend-value">
+                  {role === "formula" ? "формула" : "по машина"}
+                  {" · "}
+                  {valueText}
+                  {line.outside ? " · извън" : ""}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function lineRole(
+  line: TrendLine,
+  series: TrendSeriesInput[],
+  inputs: AggregateParamInput[],
+): ReturnType<typeof resolveParameterRole> {
+  const match = series.find((item) => item.parameterId === line.parameterId);
+  const parsed = parseAggregateSeriesId(line.parameterId);
+  const input = inputs.find((item) => item.parameterId === (parsed?.parameterId ?? line.parameterId));
+  return resolveParameterRole(
+    line.label,
+    parsed?.parameterId ?? line.parameterId,
+    match?.role ?? input?.role,
   );
 }
 
