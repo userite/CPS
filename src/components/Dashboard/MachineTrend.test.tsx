@@ -195,6 +195,61 @@ describe("MachineTrend status modal", () => {
     expect(lastSeg?.getAttribute("fill")?.toLowerCase()).toBe("#e53935");
   });
 
+  it("keeps the donut status ring when the card has only status events and no metric samples", () => {
+    const statusOnly: DashboardMachine = {
+      id: "LATHE_02",
+      name: "Струг 2",
+      model: "DMG",
+      manualStatus: {
+        parameterId: "machine_status",
+        value: 1,
+        label: "авария",
+        color: "#e53935",
+        comment: "ръчна смяна",
+        updatedAt: t1,
+      },
+      series: [
+        {
+          parameterId: "machine_status",
+          label: "Статус",
+          unit: "",
+          rangeMin: 0,
+          rangeMax: 1,
+          color: "#e53935",
+          role: "status",
+          aggregateMethod: "last",
+          sampleIntervalSeconds: 60,
+          states: [
+            { value: 0, label: "работи", color: "#3ddc97" },
+            { value: 1, label: "авария", color: "#e53935" },
+          ],
+          // Status series is event-sourced; no linear metric samples on the card.
+          points: [
+            { timestamp: t0, value: 0 },
+            { timestamp: t1, value: 1 },
+          ],
+        },
+      ],
+    };
+
+    const { container } = render(
+      <MachineTrend
+        machine={statusOnly}
+        orderedIds={["machine_status"]}
+        timeDomain={{ tMin: Date.parse(t0), tMax: Date.parse(t3) }}
+      />,
+    );
+
+    expect(container.querySelector(".trend-ring")).not.toBeNull();
+    expect(container.querySelector(".trend-ring-track")).not.toBeNull();
+    expect(container.querySelector(".trend-ring")).toHaveTextContent("—");
+    expect(container.querySelector(".trend-ring-status")).toHaveTextContent("авария");
+    expect(screen.getByLabelText("Статус авария")).toBeInTheDocument();
+    expect(
+      (container.querySelector(".trend-ring") as HTMLElement).style.getPropertyValue("--ring-fill"),
+    ).toBe("#e53935");
+  });
+
   it("makes the strip trailing segment follow manualStatus even when series last differs", () => {
     const machine: DashboardMachine = {
       ...machineWithStatus(),
