@@ -33,31 +33,46 @@ function pointsOf(segment: TrendPoint[]): string {
 function PlanRing({
   progress,
   fillColor,
+  statusLabel,
 }: {
-  progress: PlanProgress;
+  progress: PlanProgress | null;
   fillColor: string;
+  statusLabel?: string | null;
 }) {
-  const shown = Math.max(0, progress.percent);
+  const hasProgress = progress != null;
+  const shown = hasProgress ? Math.max(0, progress.percent) : 0;
   const arc = Math.min(100, shown);
+  const title = hasProgress
+    ? `${progress.reportLabel}: ${formatNumber(progress.reportSum)} / ${progress.planLabel}: ${formatNumber(progress.planValue)}`
+    : statusLabel
+      ? statusLabel
+      : undefined;
+  const ariaLabel = hasProgress
+    ? `Изпълнение ${formatNumber(shown)} процента`
+    : statusLabel
+      ? `Статус ${statusLabel}`
+      : "Изпълнение —";
   return (
     <div
       className="trend-ring"
       style={{ ["--ring-fill" as string]: fillColor }}
-      title={`${progress.reportLabel}: ${formatNumber(progress.reportSum)} / ${progress.planLabel}: ${formatNumber(progress.planValue)}`}
-      aria-label={`Изпълнение ${formatNumber(shown)} процента`}
+      title={title}
+      aria-label={ariaLabel}
     >
       <svg viewBox="0 0 36 36" aria-hidden="true">
         <circle className="trend-ring-track" cx="18" cy="18" r="13" pathLength="100" />
-        <circle
-          className="trend-ring-value"
-          cx="18"
-          cy="18"
-          r="13"
-          pathLength="100"
-          style={{ strokeDasharray: `${arc} 100` }}
-        />
+        {hasProgress ? (
+          <circle
+            className="trend-ring-value"
+            cx="18"
+            cy="18"
+            r="13"
+            pathLength="100"
+            style={{ strokeDasharray: `${arc} 100` }}
+          />
+        ) : null}
       </svg>
-      <span>{formatNumber(shown)}%</span>
+      <span>{hasProgress ? `${formatNumber(shown)}%` : "—"}</span>
     </div>
   );
 }
@@ -391,14 +406,18 @@ export function MachineTrend({
             : "\u00a0"}
       </p>
       <div className="trend-foot">
-        {planProgress ? (
+        {planProgress || displayStatusLabel ? (
           <div className="trend-ring-block">
             {displayStatusLabel ? (
               <p className="trend-ring-status" style={{ color: ringFill }}>
                 {displayStatusLabel}
               </p>
             ) : null}
-            <PlanRing progress={planProgress} fillColor={ringFill} />
+            <PlanRing
+              progress={planProgress}
+              fillColor={ringFill}
+              statusLabel={displayStatusLabel}
+            />
           </div>
         ) : null}
         <ul className="trend-legend">
