@@ -20,10 +20,8 @@ import {
 } from "../../domain/machineTrend";
 import { resolveParameterRole } from "../../domain/parameterRole";
 import {
-  buildRangeEvents,
   mergeDashboardEvents,
   rangeEventDetail,
-  rangeEventSeriesFromMachines,
   rangeEventTitle,
   type RangeEvent,
 } from "../../domain/rangeEvents";
@@ -208,12 +206,8 @@ export function AggregatePanel({
   );
 
   const rangeEvents = useMemo(
-    () =>
-      mergeDashboardEvents(
-        buildRangeEvents(rangeEventSeriesFromMachines(machines), orderedIds),
-        statusEvents,
-      ),
-    [machines, orderedIds, statusEvents],
+    () => mergeDashboardEvents([], statusEvents),
+    [statusEvents],
   );
 
   const plotted = lines.some((line) => line.plotted);

@@ -1,4 +1,3 @@
-import { colorForParameter } from "./machineTrend";
 import {
   chartsOnLinear,
   resolveParameterRole,
@@ -91,102 +90,15 @@ export function isOutOfRange(
 }
 
 /**
- * Edge-triggered range events over time-sorted samples.
- * One event on first leave; silence while still out; one event on first return.
- * Series that start already out of range emit an out event on the first sample.
+ * Parameter range breaches are intentionally not events on the табло.
+ * Only manual status / comment rows from the API appear in „Последни събития“.
+ * Kept as a no-op so callers and helpers stay stable.
  */
-function stateAt(value: number, states: ParameterStateDef[]): ParameterStateDef | null {
-  const exact = states.find((state) => state.value === value);
-  if (exact) return exact;
-  if (states.length === 0) return null;
-  return [...states].sort((a, b) => Math.abs(a.value - value) - Math.abs(b.value - value))[0] ?? null;
-}
-
-function pushEvent(
-  events: RangeEvent[],
-  item: RangeEventSeriesInput,
-  role: ParameterRole,
-  sample: { timestamp: string; t: number; value: number },
-  kind: RangeEventKind,
-  paramColor: string,
-): void {
-  const states = item.states ?? [];
-  const state = role === "status" ? stateAt(sample.value, states) : null;
-  const color = state?.color ?? paramColor;
-  events.push({
-    timestamp: sample.timestamp,
-    t: sample.t,
-    machineId: item.machineId,
-    machineName: item.machineName,
-    parameterId: item.parameterId,
-    parameterLabel: item.label,
-    unit: item.unit,
-    color,
-    value: sample.value,
-    kind,
-    role,
-    rangeMin: item.rangeMin,
-    rangeMax: item.rangeMax,
-    stateLabel: state?.label ?? null,
-    comment: null,
-  });
-}
-
 export function buildRangeEvents(
-  series: RangeEventSeriesInput[],
-  orderedIds: string[],
+  _series: RangeEventSeriesInput[],
+  _orderedIds: string[],
 ): RangeEvent[] {
-  const events: RangeEvent[] = [];
-
-  for (const item of series) {
-    const role = resolveParameterRole(item.label, item.parameterId, item.role);
-    if (!chartsOnLinear(role)) continue;
-
-    const paramColor = colorForParameter(item.parameterId, orderedIds, item.color);
-    const samples = [...item.points]
-      .filter((point) => point && typeof point.timestamp === "string")
-      .map((point) => {
-        const t = Date.parse(point.timestamp);
-        const value =
-          typeof point.value === "number" && Number.isFinite(point.value) ? point.value : null;
-        return { timestamp: point.timestamp, t, value };
-      })
-      .filter(
-        (point): point is { timestamp: string; t: number; value: number } =>
-          Number.isFinite(point.t) && point.value != null,
-      )
-      .sort((a, b) => a.t - b.t || a.timestamp.localeCompare(b.timestamp));
-
-    let prevOutside: boolean | null = null;
-    for (const sample of samples) {
-      const outside = isOutOfRange(sample.value, item);
-      if (outside == null) break;
-      if (prevOutside === null) {
-        if (outside) {
-          pushEvent(events, item, role, sample, "out_of_range", paramColor);
-        }
-        prevOutside = outside;
-        continue;
-      }
-      if (outside === prevOutside) continue;
-      pushEvent(
-        events,
-        item,
-        role,
-        sample,
-        outside ? "out_of_range" : "back_in_range",
-        paramColor,
-      );
-      prevOutside = outside;
-    }
-  }
-
-  return events.sort(
-    (a, b) =>
-      b.t - a.t ||
-      a.machineName.localeCompare(b.machineName, "bg") ||
-      a.parameterLabel.localeCompare(b.parameterLabel, "bg"),
-  );
+  return [];
 }
 
 /** Bold-line title after the machine name (mockup: „Машина – заглавие“). */
@@ -290,11 +202,12 @@ export function statusEventsAsRangeEvents(events: StatusEventInput[]): RangeEven
   });
 }
 
+/** Dashboard event list = status/comment events only (metric OOR never included). */
 export function mergeDashboardEvents(
-  metricEvents: RangeEvent[],
+  _metricEvents: RangeEvent[],
   statusEvents: StatusEventInput[],
 ): RangeEvent[] {
-  return [...metricEvents, ...statusEventsAsRangeEvents(statusEvents)].sort(
+  return statusEventsAsRangeEvents(statusEvents).sort(
     (a, b) =>
       b.t - a.t ||
       a.machineName.localeCompare(b.machineName, "bg") ||
