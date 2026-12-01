@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { BlondinaInputError, nextGeneratedValue, normalizeColor, openBlondina } from "./blondina";
+import {
+  BlondinaInputError,
+  isPieceCountUnit,
+  nextGeneratedValue,
+  normalizeColor,
+  openBlondina,
+  quantizeGeneratedSample,
+} from "./blondina";
 
 describe("blondina", () => {
   it("seeds four machines and four parameters without ranges", () => {
@@ -16,6 +23,49 @@ describe("blondina", () => {
       true,
     );
     expect(state.measurementCount).toBe(0);
+    db.close();
+  });
+
+  it("treats бр as a piece-count unit and quantizes to whole integers", () => {
+    expect(isPieceCountUnit("бр")).toBe(true);
+    expect(isPieceCountUnit(" бр. ")).toBe(true);
+    expect(isPieceCountUnit("об/мин")).toBe(false);
+    expect(quantizeGeneratedSample(12.4, "бр")).toBe(12);
+    expect(quantizeGeneratedSample(12.6, "бр")).toBe(13);
+    expect(quantizeGeneratedSample(12.4567, "об/мин")).toBe(12.457);
+  });
+
+  it("generates whole integers for parameters with unit бр", () => {
+    const db = openBlondina(":memory:");
+    const good = db.getState().parameters.find((parameter) => parameter.id === "good_count");
+    expect(good?.unit).toBe("бр");
+    db.updateParameter({
+      id: good!.id,
+      label: good!.label,
+      unit: good!.unit,
+      rangeMin: 0,
+      rangeMax: 50,
+      sampleIntervalSeconds: 60,
+      machineIds: ["LATHE_01"],
+    });
+
+    const period = { from: "2026-10-30T10:00:00.000Z", to: "2026-10-30T10:10:00.000Z" };
+    // Alternate random draws so the walk leaves mid-range and needs rounding.
+    let tick = 0;
+    const random = () => {
+      tick += 1;
+      return tick % 2 === 0 ? 0.11 : 0.89;
+    };
+    const generated = db.generate(period, random);
+    expect(generated.inserted).toBe(11);
+    const rows = db.listMeasurements({ machineId: "LATHE_01", parameterId: "good_count", limit: 20 });
+    expect(rows).toHaveLength(11);
+    expect(rows.every((row) => row.value != null && Number.isInteger(row.value))).toBe(true);
+
+    expect(db.appendDueSamples(new Date("2026-10-30T10:11:00.000Z"), random, 1)).toBe(1);
+    const live = db.listMeasurements({ machineId: "LATHE_01", parameterId: "good_count", limit: 1 });
+    expect(live[0]?.value).not.toBeNull();
+    expect(Number.isInteger(live[0]!.value)).toBe(true);
     db.close();
   });
 
