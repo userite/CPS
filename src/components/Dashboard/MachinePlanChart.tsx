@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { chartTimeTicks } from "../../domain/chartTimeTicks";
 import { formatNumber, formatTime } from "../../domain/format";
 import { TREND_VIEW } from "../../domain/machineTrend";
@@ -25,7 +25,6 @@ export function MachinePlanChart({
   orderedIds: string[];
   timeDomain: { tMin: number; tMax: number };
 }) {
-  const hatchId = useId().replace(/:/g, "");
   const model = useMemo(
     () => buildMachinePlanReport(machine.series, orderedIds, timeDomain),
     [machine.series, orderedIds, timeDomain],
@@ -59,41 +58,16 @@ export function MachinePlanChart({
             preserveAspectRatio="none"
             onMouseLeave={() => setHover(null)}
           >
-            <defs>
-              <pattern
-                id={hatchId}
-                patternUnits="userSpaceOnUse"
-                width="1.6"
-                height="1.6"
-                patternTransform="rotate(45)"
-              >
-                <line
-                  x1="0"
-                  y1="0"
-                  x2="0"
-                  y2="1.6"
-                  stroke={model.reportColor}
-                  strokeWidth="0.45"
-                />
-              </pattern>
-            </defs>
             {model.bands.map((band, index) =>
               band.hatch.length >= 3 ? (
-                <g key={`hatch-${band.report[0]?.t ?? index}`}>
-                  <polygon
-                    points={pointsOf(band.hatch)}
-                    fill={model.reportColor}
-                    fillOpacity="0.14"
-                    stroke="none"
-                    pointerEvents="none"
-                  />
-                  <polygon
-                    points={pointsOf(band.hatch)}
-                    fill={`url(#${hatchId})`}
-                    stroke="none"
-                    pointerEvents="none"
-                  />
-                </g>
+                <polygon
+                  key={`hatch-${band.report[0]?.t ?? index}`}
+                  points={pointsOf(band.hatch)}
+                  fill={model.reportColor}
+                  fillOpacity="0.28"
+                  stroke="none"
+                  pointerEvents="none"
+                />
               ) : null,
             )}
             <line

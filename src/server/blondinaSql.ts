@@ -959,7 +959,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         charts,
       };
     },
-    async readDashboard(windowMs: number): Promise<DashboardReading> {
+    async readDashboard(windowMs: number, options?: { statusOnly?: boolean }): Promise<DashboardReading> {
       const machines = await pool.request().query<MachineRecord>(`
         SELECT id, name, model, kind, created_at AS createdAt
         FROM dbo.cps_machine
@@ -990,21 +990,30 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         ORDER BY p.label
       `);
       const since = new Date(Date.now() - windowMs);
-      const samples = await pool
-        .request()
-        .input("since", sql.DateTime2, since)
-        .query<{
-          machineId: string;
-          parameterId: string;
-          measuredAt: Date | string;
-          value: number | null;
-        }>(`
-          SELECT machine_id AS machineId, parameter_id AS parameterId,
-                 measured_at AS measuredAt, value
-          FROM dbo.cps_measurement
-          WHERE measured_at >= @since
-          ORDER BY measured_at ASC
-        `);
+      const samples = options?.statusOnly
+        ? {
+            recordset: [] as Array<{
+              machineId: string;
+              parameterId: string;
+              measuredAt: Date | string;
+              value: number | null;
+            }>,
+          }
+        : await pool
+            .request()
+            .input("since", sql.DateTime2, since)
+            .query<{
+              machineId: string;
+              parameterId: string;
+              measuredAt: Date | string;
+              value: number | null;
+            }>(`
+              SELECT machine_id AS machineId, parameter_id AS parameterId,
+                     measured_at AS measuredAt, value
+              FROM dbo.cps_measurement
+              WHERE measured_at >= @since
+              ORDER BY measured_at ASC
+            `);
       const latestEvents = await pool.request().query<{
         machineId: string;
         parameterId: string;

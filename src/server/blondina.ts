@@ -195,7 +195,7 @@ export type Blondina = {
   setMachineStatus: (input: SetMachineStatusInput, now?: Date) => ManualMachineStatus;
   setMachineStatusComment: (input: SetMachineStatusCommentInput, now?: Date) => ManualMachineStatus;
   readFirstObject: (windowMs: number) => FirstObjectReading;
-  readDashboard: (windowMs: number) => DashboardReading;
+  readDashboard: (windowMs: number, options?: { statusOnly?: boolean }) => DashboardReading;
   clearMeasurements: (machineId?: string) => number;
   listMeasurements: (filter?: {
     machineId?: string;
@@ -1131,7 +1131,7 @@ export function openBlondina(dbPath: string): Blondina {
         })),
       };
     },
-    readDashboard(windowMs) {
+    readDashboard(windowMs, options?: { statusOnly?: boolean }) {
       const machines = db.prepare("SELECT id, name, model FROM cps_machine ORDER BY name").all();
       const links = db
         .prepare(
@@ -1148,15 +1148,17 @@ export function openBlondina(dbPath: string): Blondina {
         .all();
       const statesMap = loadStatesMap(db);
       const since = new Date(Date.now() - windowMs).toISOString();
-      const samples = db
-        .prepare(
-          `SELECT machine_id AS machineId, parameter_id AS parameterId,
-                  measured_at AS timestamp, value
-           FROM cps_measurement
-           WHERE measured_at >= ?
-           ORDER BY measured_at ASC`,
-        )
-        .all(since);
+      const samples = options?.statusOnly
+        ? []
+        : db
+            .prepare(
+              `SELECT machine_id AS machineId, parameter_id AS parameterId,
+                      measured_at AS timestamp, value
+               FROM cps_measurement
+               WHERE measured_at >= ?
+               ORDER BY measured_at ASC`,
+            )
+            .all(since);
       const latestEvents = db
         .prepare(
           `SELECT e.machine_id AS machineId, e.parameter_id AS parameterId,

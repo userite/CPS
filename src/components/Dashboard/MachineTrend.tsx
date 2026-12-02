@@ -40,7 +40,8 @@ function PlanRing({
   statusLabel?: string | null;
 }) {
   const hasProgress = progress != null;
-  const shown = hasProgress ? Math.max(0, progress.percent) : 0;
+  const shown = hasProgress ? Math.max(0, Math.round(progress.percent)) : 0;
+  const shownLabel = new Intl.NumberFormat("bg-BG", { maximumFractionDigits: 0 }).format(shown);
   const arc = Math.min(100, shown);
   const title = hasProgress
     ? `${progress.reportLabel}: ${formatNumber(progress.reportSum)} / ${progress.planLabel}: ${formatNumber(progress.planValue)}`
@@ -48,7 +49,7 @@ function PlanRing({
       ? statusLabel
       : undefined;
   const ariaLabel = hasProgress
-    ? `Изпълнение ${formatNumber(shown)} процента`
+    ? `Изпълнение ${shownLabel} процента`
     : statusLabel
       ? `Статус ${statusLabel}`
       : "Изпълнение —";
@@ -72,7 +73,7 @@ function PlanRing({
           />
         ) : null}
       </svg>
-      <span>{hasProgress ? `${formatNumber(shown)}%` : "—"}</span>
+      <span>{hasProgress ? `${shownLabel}%` : "—"}</span>
     </div>
   );
 }
@@ -302,7 +303,7 @@ export function MachineTrend({
                         points={pointsOf(run.points)}
                         fill="none"
                         stroke={stroke}
-                        strokeWidth="0.7"
+                        strokeWidth="1.6"
                         vectorEffect="non-scaling-stroke"
                       />
                     );
