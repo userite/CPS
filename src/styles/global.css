@@ -20,7 +20,7 @@ button, input, select { font: inherit; }
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .app-nav {

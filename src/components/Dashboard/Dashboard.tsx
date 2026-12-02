@@ -20,8 +20,10 @@ import {
   normalizeChartWindowHours,
   readerIntervalMs,
 } from "../../config/dashboard";
+import { buildRangeEvents, mergeDashboardEvents, rangeEventSeriesFromMachines } from "../../domain/rangeEvents";
 import type { DashboardReading } from "../../server/blondina";
-import { AggregatePanel } from "./AggregatePanel";
+import { EventsColumn } from "./EventsColumn";
+import { MachinePlanChart } from "./MachinePlanChart";
 import { MachineTrend } from "./MachineTrend";
 import "./Dashboard.css";
 
@@ -134,8 +136,17 @@ export function Dashboard() {
   const orderedIds = [...new Set(reading?.machines.flatMap((machine) => machine.series.map((series) => series.parameterId)) ?? [])].sort();
   const timeDomain = chartWindowDomain(windowHours, readAt?.getTime() ?? Date.now());
 
+  const rangeEvents = reading
+    ? mergeDashboardEvents(
+        buildRangeEvents(rangeEventSeriesFromMachines(reading.machines), orderedIds),
+        reading.statusEvents ?? [],
+      )
+    : [];
+
   return (
     <main className="dash">
+      <div className="dash-stage">
+      <div className="dash-main">
       <header className="dash-header">
         <div>
           <p className="kicker">Табло</p>
@@ -189,8 +200,10 @@ export function Dashboard() {
         </div>
       </header>
       <p className="demo-note">
-        Всяка линия е процент от границите на своя параметър. По вертикала 0% е долната граница, а 100% е горната.
-        По хоризонтала е последните {windowHours} {windowHours === 1 ? "час" : "часа"}.
+        Горните линии са процент от границите на параметъра: 0% е долната, 100% е горната.
+        Долу всяка машина има план (стъпало) и отчет (линия с натрупване от последния план).
+        Областта между тях е щрихована. Нов план нулира отчета и започва нов период.
+        По хоризонтала са последните {windowHours} {windowHours === 1 ? "час" : "часа"}.
         {speedFactor > 1
           ? ` Живата генерация е ×${speedFactor} спрямо честотата от администрацията.`
           : ""}
@@ -207,14 +220,19 @@ export function Dashboard() {
           />
         ))}
       </section>
-      {reading && (
-        <AggregatePanel
-          machines={reading.machines}
-          orderedIds={orderedIds}
-          timeDomain={timeDomain}
-          statusEvents={reading.statusEvents ?? []}
-        />
-      )}
+      <section className="trend-list" aria-label="План и отчет по машини">
+        {reading?.machines.map((machine) => (
+          <MachinePlanChart
+            key={machine.id}
+            machine={machine}
+            orderedIds={orderedIds}
+            timeDomain={timeDomain}
+          />
+        ))}
+      </section>
+      </div>
+      <EventsColumn events={rangeEvents} />
+      </div>
     </main>
   );
 }

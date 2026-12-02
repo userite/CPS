@@ -71,7 +71,7 @@ const ROLE_LABELS: Record<ParameterRole, string> = {
   plan: "План",
   report: "Отчет / изпълнение",
   status: "Статус (лента)",
-  formula: "По формула (обща графика)",
+  formula: "По формула",
 };
 
 const EXAMPLE_FORMULA = "sum_since_last_plan(report) / sum(last(plan))";
@@ -195,10 +195,8 @@ export function AdminPage() {
         Таблиците са <span className="admin-path">cps_machine</span>, <span className="admin-path">cps_parameter</span>,{" "}
         <span className="admin-path">cps_parameter_state</span>, <span className="admin-path">cps_machine_parameter</span> и{" "}
         <span className="admin-path">cps_measurement</span>.
-        Ролята казва дали параметърът е за линейна графика, план/отчет или статусна лента на таблото.
-        Полето <span className="admin-path">aggregate_method</span> задава как се комбинира стойността
-        през всички машини в долната обща графика (sum / avg / last / min / max / count).
-        Ако не е зададено: sum за бройни параметри, иначе avg.
+        Ролята казва дали параметърът е за горна линейна графика, долен план/отчет или статусна лента.
+        Долу всяка машина има своя графика: стъпаловиден план и отчет с натрупване от последния план.
       </p>
       {error && <p className="admin-error">{error}</p>}
       <div className="admin-tabs" role="tablist">
@@ -399,8 +397,8 @@ export function AdminPage() {
               </select>
             </label>
             <p className="admin-muted">
-              План и отчет захранват кръга на таблото. Статусът е отделна лента от квадратчета и не влиза в линейната графика.
-              „По формула“ се чертае само на долната обща графика.
+              План и отчет захранват кръга и долната графика на машината. Статусът е отделна лента и не влиза в линейната графика.
+              „По формула“ не се чертае на таблото.
             </p>
             {parameterDraft.role === "formula" ? (
               <>
@@ -506,8 +504,8 @@ export function AdminPage() {
                   </select>
                 </label>
                 <p className="admin-muted">
-                  Поле <span className="admin-path">aggregate_method</span> за долната обща графика на
-                  таблото. Важи за линейна, план и отчет (вкл. last). Ако в базата е празно: sum за
+                  Поле <span className="admin-path">aggregate_method</span> остава в базата. Таблото вече
+                  не комбинира параметри в една обща графика. Ако в базата е празно: sum за
                   бройни (count / брой / детайли), иначе avg.{" "}
                   Предложение според името:{" "}
                   <button
@@ -535,8 +533,7 @@ export function AdminPage() {
                     }
                   </button>
                   . Методи: sum, avg, last (най-късен sample в кофата), min, max, count (брой машини с
-                  валидна стойност). На таблото план и отчет винаги се комбинират като sum (план =
-                  сума на целите; отчет = сума след последния план); aggregate_method важи за линейни.
+                  валидна стойност). На таблото план и отчет се чертаят по машина, не като обща сума.
                 </p>
                 <label>
                   Единица
@@ -663,7 +660,7 @@ export function AdminPage() {
             ) : null}
             {parameterDraft.role === "formula" ? (
               <p className="admin-muted">
-                За формула честотата не се ползва — серията се смята от plan/report (или код) на общата графика.
+                За формула честотата не се ползва. Таблото чертае плана и отчета на машината, не формулата.
               </p>
             ) : null}
             <fieldset>

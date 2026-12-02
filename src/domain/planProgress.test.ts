@@ -53,6 +53,44 @@ describe("plan progress", () => {
     expect(progress?.color).toBe("#3ddc97");
   });
 
+  it("ignores a comparison series that is also tagged as plan", () => {
+    const progress = buildPlanProgress(
+      [
+        {
+          parameterId: "report_vs_plan",
+          label: "Отчет спрямо план",
+          unit: "",
+          rangeMin: 0,
+          rangeMax: 1,
+          role: "plan",
+          points: [{ timestamp: "2026-11-18T12:00:00.000Z", value: 0.4 }],
+        },
+        {
+          parameterId: "plan",
+          label: "План",
+          unit: "бр",
+          rangeMin: 0,
+          rangeMax: 1000,
+          role: "plan",
+          points: [{ timestamp: "2026-11-18T12:00:00.000Z", value: 100 }],
+        },
+        {
+          parameterId: "report",
+          label: "Отчет",
+          unit: "бр",
+          rangeMin: 0,
+          rangeMax: 1000,
+          role: "report",
+          points: [{ timestamp: "2026-11-18T13:00:00.000Z", value: 40 }],
+        },
+      ],
+      ["report_vs_plan", "plan", "report"],
+    );
+    expect(progress?.planValue).toBe(100);
+    expect(progress?.planLabel).toBe("План");
+    expect(progress?.percent).toBeCloseTo(40);
+  });
+
   it("returns null when plan or report is missing", () => {
     expect(
       buildPlanProgress(

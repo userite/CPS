@@ -17,7 +17,7 @@ import type { DashboardMachine } from "../../server/blondina";
 
 const STATUS_VIEW_H = 4;
 const RING_FALLBACK_COLOR = "#3ddc97";
-/** Same axis geometry as AggregatePanel (pre-scale TREND_VIEW coords). */
+/** Axis box shared with the plan/report charts (pre-scale TREND_VIEW coords). */
 const AXIS_ORIGIN_X = 2;
 const AXIS_ORIGIN_Y = TREND_VIEW.h - 0.35;
 const AXIS_TOP_Y = 2;
