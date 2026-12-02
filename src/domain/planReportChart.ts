@@ -79,31 +79,43 @@ function finiteSamples(points: TrendSample[]): Sample[] {
     .sort((a, b) => a.t - b.t);
 }
 
+type PeriodReport = {
+  points: RawPoint[];
+  /** First time this period already has a report. Null while the new plan is still empty. */
+  hatchFromT: number | null;
+};
+
 function reportPointsForPeriod(
   period: Period,
   reports: Sample[],
   plans: Sample[],
   tMax: number,
-): RawPoint[] {
+): PeriodReport {
   let running = 0;
+  let carriedReport = false;
   if (period.planT < period.startT) {
     for (const sample of reports) {
-      if (sample.t > period.planT && sample.t <= period.startT) running += sample.value;
+      if (sample.t > period.planT && sample.t <= period.startT) {
+        running += sample.value;
+        carriedReport = true;
+      }
     }
   }
   const points: RawPoint[] = [{ t: period.startT, value: running }];
   const closesOnNextPlan =
     period.endT < tMax || plans.some((plan) => plan.t === period.endT && plan.t !== period.planT);
+  let hatchFromT: number | null = carriedReport ? period.startT : null;
   for (const sample of reports) {
     if (sample.t <= period.startT || sample.t > period.endT) continue;
     if (sample.t === period.endT && closesOnNextPlan) continue;
     running += sample.value;
     points.push({ t: sample.t, value: running });
+    if (hatchFromT == null) hatchFromT = sample.t;
   }
   if (points[points.length - 1].t < period.endT) {
     points.push({ t: period.endT, value: running });
   }
-  return points;
+  return { points, hatchFromT };
 }
 
 /**
@@ -112,7 +124,8 @@ function reportPointsForPeriod(
  * Plan is a step: each sample holds until the next plan.
  * Report is the running sum of samples after the plan that is in effect,
  * drawn as a straight line through those sums. A new plan (value > 0)
- * starts the sum again at 0. The hatch is the area between the two.
+ * starts the sum again at 0. The hatch is the area between the two,
+ * but only after the first report of that plan — the empty stretch is the gap between plans.
  */
 /** Plan is the quantity `plan`; a comparison such as report_vs_plan is not the target. */
 export function buildMachinePlanReport(
@@ -156,7 +169,7 @@ export function buildMachinePlanReport(
   let yMax = 0;
   for (const band of rawBands) {
     yMax = Math.max(yMax, band.period.planValue);
-    for (const point of band.report) yMax = Math.max(yMax, point.value);
+    for (const point of band.report.points) yMax = Math.max(yMax, point.value);
   }
   if (!(yMax > 0)) yMax = 1;
 
@@ -180,13 +193,16 @@ export function buildMachinePlanReport(
   }
 
   const bands: PlanReportBand[] = rawBands.map(({ period, report }) => {
-    const reportVertices = report.map((point) => toVertex(point.t, point.value));
+    const reportVertices = report.points.map((point) => toVertex(point.t, point.value));
+    const hatchFromT = report.hatchFromT;
+    const hatchedReport =
+      hatchFromT == null ? [] : reportVertices.filter((point) => point.t >= hatchFromT);
     const hatch =
-      period.endT > period.startT
+      hatchFromT != null && period.endT > hatchFromT && hatchedReport.length >= 2
         ? [
-            toVertex(period.startT, period.planValue),
+            toVertex(hatchFromT, period.planValue),
             toVertex(period.endT, period.planValue),
-            ...[...reportVertices].reverse(),
+            ...[...hatchedReport].reverse(),
           ]
         : [];
     return { planValue: period.planValue, report: reportVertices, hatch };
@@ -204,6 +220,6 @@ export function buildMachinePlanReport(
     planStep,
     bands,
     lastPlan: last?.period.planValue ?? null,
-    lastReport: last?.report.at(-1)?.value ?? null,
+    lastReport: last?.report.points.at(-1)?.value ?? null,
   };
 }

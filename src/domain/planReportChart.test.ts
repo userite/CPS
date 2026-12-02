@@ -51,7 +51,10 @@ describe("buildMachinePlanReport", () => {
     expect(model.bands).toHaveLength(2);
     expect(model.bands[0].report.map((point) => point.value)).toEqual([0, 10, 15, 15]);
     expect(model.bands[1].report.map((point) => point.value)).toEqual([0, 8, 8]);
-    expect(model.bands[0].hatch.map((point) => point.value)).toEqual([100, 100, 15, 15, 10, 0]);
+    expect(model.bands[0].hatch[0].t).toBe(Date.parse(at(15)));
+    expect(model.bands[0].hatch.map((point) => point.value)).toEqual([100, 100, 15, 15, 10]);
+    expect(model.bands[1].hatch[0].t).toBe(Date.parse(at(35)));
+    expect(model.bands[1].hatch.map((point) => point.value)).toEqual([40, 40, 8, 8]);
     expect(model.lastPlan).toBe(40);
     expect(model.lastReport).toBe(8);
   });
@@ -73,6 +76,7 @@ describe("buildMachinePlanReport", () => {
     expect(model.planStep[0].t).toBe(tMin);
     expect(model.planStep[1].t).toBe(tMax);
     expect(model.bands[0].report.map((point) => point.value)).toEqual([7, 10, 10]);
+    expect(model.bands[0].hatch[0].t).toBe(tMin);
   });
 
   it("does not wipe the open period when a plan sample lands on the window end", () => {
@@ -115,6 +119,26 @@ describe("buildMachinePlanReport", () => {
     expect(model.planLabel).toBe("План");
     expect(model.planStep.map((point) => point.value)).toEqual([100, 100]);
     expect(model.bands[0].report.map((point) => point.value)).toEqual([0, 12, 12]);
+  });
+
+  it("leaves the stretch after a new plan unhatched until the first report", () => {
+    const model = buildMachinePlanReport(
+      [
+        series("plan", [
+          { timestamp: at(10), value: 100 },
+          { timestamp: at(40), value: 80 },
+        ]),
+        series("report", [{ timestamp: at(25), value: 12 }]),
+      ],
+      ["plan", "report"],
+      { tMin, tMax },
+    );
+
+    expect(model.bands[0].hatch[0].t).toBe(Date.parse(at(25)));
+    expect(model.bands[0].hatch.at(-1)?.t).toBe(Date.parse(at(25)));
+    expect(model.bands[0].report[0].t).toBe(Date.parse(at(10)));
+    expect(model.bands[1].hatch).toEqual([]);
+    expect(model.bands[1].report.map((point) => point.value)).toEqual([0, 0]);
   });
 
   it("stays empty without a plan and a report", () => {
