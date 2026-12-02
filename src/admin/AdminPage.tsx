@@ -5,6 +5,7 @@ import {
   defaultAggregateMethod,
   type AggregateMethod,
 } from "../domain/aggregateMethod";
+import { PLAN_COLOR, REPORT_COLOR } from "../domain/planReportChart";
 import { DEFAULT_STATUS_STATES, type ParameterRole } from "../domain/parameterRole";
 import type {
   BlondinaState,
@@ -397,7 +398,8 @@ export function AdminPage() {
               </select>
             </label>
             <p className="admin-muted">
-              План и отчет захранват кръга и долната графика на машината. Статусът е отделна лента и не влиза в линейната графика.
+              План и отчет захранват кръга и долната графика на машината. Цветът им е линията на долната графика.
+              Статусът е отделна лента и не влиза в линейната графика.
               „По формула“ не се чертае на таблото.
             </p>
             {parameterDraft.role === "formula" ? (
@@ -560,19 +562,34 @@ export function AdminPage() {
                     />
                   </label>
                 </div>
-                {parameterDraft.role === "metric" ? (
+                {parameterDraft.role === "metric" ||
+                parameterDraft.role === "plan" ||
+                parameterDraft.role === "report" ? (
                   <>
                     <label>
                       Цвят
                       <input
                         value={parameterDraft.color}
-                        placeholder="#929292"
+                        placeholder={
+                          parameterDraft.role === "plan"
+                            ? PLAN_COLOR
+                            : parameterDraft.role === "report"
+                              ? REPORT_COLOR
+                              : "#929292"
+                        }
                         maxLength={7}
                         spellCheck={false}
                         onChange={(event) => setParameterDraft({ ...parameterDraft, color: event.target.value })}
                       />
                     </label>
-                    <p className="admin-muted">Празно поле оставя автоматичния цвят. Форматът е #929292.</p>
+                    <p className="admin-muted">
+                      {parameterDraft.role === "plan"
+                        ? `Празно поле ползва ${PLAN_COLOR} за линията на плана.`
+                        : parameterDraft.role === "report"
+                          ? `Празно поле ползва ${REPORT_COLOR} за линията на отчета.`
+                          : "Празно поле оставя автоматичния цвят."}{" "}
+                      Форматът е #929292.
+                    </p>
                   </>
                 ) : null}
               </>
