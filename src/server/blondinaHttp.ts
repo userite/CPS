@@ -58,7 +58,8 @@ export async function handleBlondinaRequest(
     if (req.method === "GET" && url.pathname === "/api/cps/dashboard") {
       const minutes = Number(url.searchParams.get("minutes") ?? 60);
       const windowMs = (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60_000;
-      send(res, 200, await db.readDashboard(windowMs));
+      const statusOnly = url.searchParams.get("scope") === "status";
+      send(res, 200, await db.readDashboard(windowMs, statusOnly ? { statusOnly: true } : undefined));
       return true;
     }
     if (req.method === "GET" && url.pathname === "/api/cps/object") {

@@ -22,6 +22,8 @@ import {
 } from "../../config/dashboard";
 import { buildRangeEvents, mergeDashboardEvents, rangeEventSeriesFromMachines } from "../../domain/rangeEvents";
 import type { DashboardReading } from "../../server/blondina";
+import { DAY_WINDOW_MS } from "../../domain/dayStatus";
+import { DayOverview } from "./DayOverview";
 import { EventsColumn } from "./EventsColumn";
 import { MachinePlanChart } from "./MachinePlanChart";
 import { MachineTrend } from "./MachineTrend";
@@ -60,6 +62,7 @@ export function Dashboard() {
   const [speedFactor, setSpeedFactor] = useState(chartSpeedFactorDefault);
   const [background, setBackground] = useState<TabloBackgroundId>(tabloBackgroundDefault);
   const [reading, setReading] = useState<DashboardReading | null>(null);
+  const [dayReading, setDayReading] = useState<DashboardReading | null>(null);
   const [readAt, setReadAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -103,6 +106,13 @@ export function Dashboard() {
         setReading(body);
         setReadAt(new Date());
         setError(null);
+        if (minutes >= 24 * 60) {
+          setDayReading(body);
+        } else {
+          const dayResponse = await fetch(`/api/cps/dashboard?minutes=1440&scope=status`);
+          if (!alive) return;
+          if (dayResponse.ok) setDayReading((await dayResponse.json()) as DashboardReading);
+        }
       } catch (reason) {
         if (!alive) return;
         setError(reason instanceof Error ? reason.message : "Няма връзка с базата.");
@@ -125,6 +135,12 @@ export function Dashboard() {
       setReading(body);
       setReadAt(new Date());
       setError(null);
+      if (minutes >= 24 * 60) {
+        setDayReading(body);
+      } else {
+        const dayResponse = await fetch(`/api/cps/dashboard?minutes=1440&scope=status`);
+        if (dayResponse.ok) setDayReading((await dayResponse.json()) as DashboardReading);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Няма връзка с базата.");
     }
@@ -233,6 +249,11 @@ export function Dashboard() {
       </div>
       <EventsColumn events={rangeEvents} />
       </div>
+      <DayOverview
+        machines={dayReading?.machines ?? []}
+        tMin={(readAt?.getTime() ?? Date.now()) - DAY_WINDOW_MS}
+        tMax={readAt?.getTime() ?? Date.now()}
+      />
     </main>
   );
 }
