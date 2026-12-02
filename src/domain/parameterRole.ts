@@ -42,7 +42,7 @@ export function chartsOnLinear(role: ParameterRole): boolean {
   return role === "metric";
 }
 
-/** Formula params plot only on the aggregate (big) chart. */
+/** Formula params are kept in the catalog; the табло no longer plots a combined chart. */
 export function chartsOnAggregate(role: ParameterRole): boolean {
   return role !== "status";
 }

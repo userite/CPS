@@ -39,6 +39,29 @@ function finiteSamples(points: TrendSample[]): FiniteSample[] {
     .sort((a, b) => a.t - b.t);
 }
 
+function isComparisonPlan(item: TrendSeriesInput): boolean {
+  const text = `${item.label} ${item.parameterId}`.toLocaleLowerCase("bg-BG");
+  return text.includes("спрямо") || text.includes("отчет") || text.includes("report");
+}
+
+/** The quantity named plan/report, not a comparison that is also tagged with that role. */
+export function selectPlanReportSeries(
+  series: TrendSeriesInput[],
+  role: "plan" | "report",
+): TrendSeriesInput | null {
+  const matches = series.filter(
+    (item) => resolveParameterRole(item.label, item.parameterId, item.role) === role,
+  );
+  if (matches.length === 0) return null;
+  const exact = matches.find((item) => item.parameterId.toLowerCase() === role);
+  if (exact) return exact;
+  if (role === "plan") {
+    const plain = matches.find((item) => !isComparisonPlan(item));
+    if (plain) return plain;
+  }
+  return matches[0];
+}
+
 /**
  * % = sum(report values strictly after the latest plan sample) / last plan value.
  * Needs one series tagged ПЛАН/plan and one tagged изпълнение/отчет/report.
@@ -47,13 +70,8 @@ export function buildPlanProgress(
   series: TrendSeriesInput[],
   orderedIds: string[],
 ): PlanProgress | null {
-  let plan: TrendSeriesInput | null = null;
-  let report: TrendSeriesInput | null = null;
-  for (const item of series) {
-    const role = resolveParameterRole(item.label, item.parameterId, item.role);
-    if (role === "plan" && !plan) plan = item;
-    if (role === "report" && !report) report = item;
-  }
+  const plan = selectPlanReportSeries(series, "plan");
+  const report = selectPlanReportSeries(series, "report");
   if (!plan || !report) return null;
 
   const planSamples = finiteSamples(plan.points);
