@@ -23,9 +23,14 @@ export type PlanReportVertex = {
   timestamp: string;
 };
 
+/** Used when the plan parameter has no color of its own. */
+export const PLAN_COLOR = "#f0b429";
+/** Used when the report parameter has no color of its own. */
+export const REPORT_COLOR = "#3ddc97";
+
 export type PlanReportBand = {
   planValue: number;
-  /** Cumulative report inside this plan period. Starts at 0 when the plan is inside the window. */
+  /** Cumulative report inside this plan period. The line starts at the first report value, not at 0. */
   report: PlanReportVertex[];
   /** Closed ring: plan edge left-to-right, then the report edge right-to-left. */
   hatch: PlanReportVertex[];
@@ -55,8 +60,8 @@ const EMPTY: MachinePlanReport = {
   planLabel: "",
   reportLabel: "",
   unit: "",
-  planColor: "#7ec8ff",
-  reportColor: "#3ddc97",
+  planColor: PLAN_COLOR,
+  reportColor: REPORT_COLOR,
   yMax: 1,
   planStep: [],
   bands: [],
@@ -101,7 +106,9 @@ function reportPointsForPeriod(
       }
     }
   }
-  const points: RawPoint[] = [{ t: period.startT, value: running }];
+  const points: RawPoint[] = [];
+  // A plan that already has report before the window keeps that sum at the left edge.
+  if (carriedReport) points.push({ t: period.startT, value: running });
   const closesOnNextPlan =
     period.endT < tMax || plans.some((plan) => plan.t === period.endT && plan.t !== period.planT);
   let hatchFromT: number | null = carriedReport ? period.startT : null;
@@ -112,10 +119,23 @@ function reportPointsForPeriod(
     points.push({ t: sample.t, value: running });
     if (hatchFromT == null) hatchFromT = sample.t;
   }
-  if (points[points.length - 1].t < period.endT) {
+  const lastPoint = points.at(-1);
+  if (lastPoint && lastPoint.t < period.endT) {
     points.push({ t: period.endT, value: running });
   }
   return { points, hatchFromT };
+}
+
+/** Stored parameter color when it is a real line color; otherwise the role default. */
+function seriesLineColor(
+  parameterId: string,
+  orderedIds: string[],
+  assigned: string | null | undefined,
+  fallback: string,
+): string {
+  const resolved = colorForParameter(parameterId, orderedIds, assigned);
+  if (assigned && resolved.toLowerCase() === assigned.toLowerCase()) return resolved;
+  return fallback;
 }
 
 /**
@@ -124,7 +144,8 @@ function reportPointsForPeriod(
  * Plan is a step: each sample holds until the next plan.
  * Report is the running sum of samples after the plan that is in effect,
  * drawn as a straight line through those sums. A new plan (value > 0)
- * starts the sum again at 0. The hatch is the area between the two,
+ * starts a new sum, and the line begins at the first report's value —
+ * there is no point at 0. The hatch is the area between the two,
  * but only after the first report of that plan — the empty stretch is the gap between plans.
  */
 /** Plan is the quantity `plan`; a comparison such as report_vs_plan is not the target. */
@@ -214,8 +235,8 @@ export function buildMachinePlanReport(
     planLabel: plan.label,
     reportLabel: report.label,
     unit: report.unit || plan.unit,
-    planColor: colorForParameter(plan.parameterId, orderedIds, plan.color),
-    reportColor: colorForParameter(report.parameterId, orderedIds, report.color),
+    planColor: seriesLineColor(plan.parameterId, orderedIds, plan.color, PLAN_COLOR),
+    reportColor: seriesLineColor(report.parameterId, orderedIds, report.color, REPORT_COLOR),
     yMax,
     planStep,
     bands,

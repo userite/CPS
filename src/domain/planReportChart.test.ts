@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMachinePlanReport } from "./planReportChart";
+import { PLAN_COLOR, REPORT_COLOR, buildMachinePlanReport } from "./planReportChart";
 import type { TrendSeriesInput } from "./machineTrend";
 
 const tMin = Date.parse("2026-11-20T10:00:00.000Z");
@@ -49,8 +49,10 @@ describe("buildMachinePlanReport", () => {
     expect(model.planStep[1].y).not.toBe(model.planStep[2].y);
 
     expect(model.bands).toHaveLength(2);
-    expect(model.bands[0].report.map((point) => point.value)).toEqual([0, 10, 15, 15]);
-    expect(model.bands[1].report.map((point) => point.value)).toEqual([0, 8, 8]);
+    expect(model.bands[0].report[0].t).toBe(Date.parse(at(15)));
+    expect(model.bands[0].report.map((point) => point.value)).toEqual([10, 15, 15]);
+    expect(model.bands[1].report[0].t).toBe(Date.parse(at(35)));
+    expect(model.bands[1].report.map((point) => point.value)).toEqual([8, 8]);
     expect(model.bands[0].hatch[0].t).toBe(Date.parse(at(15)));
     expect(model.bands[0].hatch.map((point) => point.value)).toEqual([100, 100, 15, 15, 10]);
     expect(model.bands[1].hatch[0].t).toBe(Date.parse(at(35)));
@@ -95,11 +97,12 @@ describe("buildMachinePlanReport", () => {
       { tMin, tMax },
     );
 
-    expect(model.bands[0].report.map((point) => point.value)).toEqual([0, 4, 5, 5]);
+    expect(model.bands[0].report[0].t).toBe(Date.parse(at(10)));
+    expect(model.bands[0].report.map((point) => point.value)).toEqual([4, 5, 5]);
     expect(model.bands[0].report.at(-1)?.t).toBe(tMax);
     expect(model.bands[0].report.at(-1)?.value).toBe(5);
     expect(model.bands[1].hatch).toEqual([]);
-    expect(model.bands[1].report.map((point) => point.value)).toEqual([0]);
+    expect(model.bands[1].report).toEqual([]);
   });
 
   it("uses the plan quantity, not a comparison series that is also tagged plan", () => {
@@ -118,7 +121,8 @@ describe("buildMachinePlanReport", () => {
     );
     expect(model.planLabel).toBe("План");
     expect(model.planStep.map((point) => point.value)).toEqual([100, 100]);
-    expect(model.bands[0].report.map((point) => point.value)).toEqual([0, 12, 12]);
+    expect(model.bands[0].report[0].value).toBe(12);
+    expect(model.bands[0].report.map((point) => point.value)).toEqual([12, 12]);
   });
 
   it("leaves the stretch after a new plan unhatched until the first report", () => {
@@ -136,9 +140,24 @@ describe("buildMachinePlanReport", () => {
 
     expect(model.bands[0].hatch[0].t).toBe(Date.parse(at(25)));
     expect(model.bands[0].hatch.at(-1)?.t).toBe(Date.parse(at(25)));
-    expect(model.bands[0].report[0].t).toBe(Date.parse(at(10)));
+    expect(model.bands[0].report[0].t).toBe(Date.parse(at(25)));
+    expect(model.bands[0].report[0].value).toBe(12);
     expect(model.bands[1].hatch).toEqual([]);
-    expect(model.bands[1].report.map((point) => point.value)).toEqual([0, 0]);
+    expect(model.bands[1].report).toEqual([]);
+  });
+
+  it("uses a stored color, and the role color when the parameter has none", () => {
+    const model = buildMachinePlanReport(
+      [
+        { ...series("plan", [{ timestamp: at(10), value: 10 }]), color: null },
+        { ...series("report", [{ timestamp: at(20), value: 2 }]), color: "#112233" },
+      ],
+      ["plan", "report"],
+      { tMin, tMax },
+    );
+    expect(model.planColor).toBe(PLAN_COLOR);
+    expect(model.reportColor).toBe("#112233");
+    expect(REPORT_COLOR).toBe("#3ddc97");
   });
 
   it("stays empty without a plan and a report", () => {
