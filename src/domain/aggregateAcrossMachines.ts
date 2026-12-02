@@ -9,6 +9,8 @@ import { resolveParameterRole } from "./parameterRole";
 
 export type MachineSeriesSlice = {
   machineId: string;
+  /** Display name for legend / chart titles. */
+  machineName?: string;
   points: TrendSample[];
 };
 
@@ -23,6 +25,10 @@ export type AggregateParamInput = {
   aggregateMethod: AggregateMethod;
   /** Seconds; used as time-bucket width. Falls back to 60. */
   sampleIntervalSeconds?: number | null;
+  /**
+   * Machines that carry this parameter (linked). Big chart plots each
+   * machine separately — never a cross-machine sum/avg of these slices.
+   */
   machines: MachineSeriesSlice[];
   /**
    * For report role: per-machine plan samples. Report increments count only
@@ -36,6 +42,22 @@ export type AggregateParamInput = {
 };
 
 const DEFAULT_BUCKET_SECONDS = 60;
+const SERIES_ID_SEP = "@@";
+
+export function aggregateSeriesId(parameterId: string, machineId: string): string {
+  return `${parameterId}${SERIES_ID_SEP}${machineId}`;
+}
+
+export function parseAggregateSeriesId(
+  seriesId: string,
+): { parameterId: string; machineId: string } | null {
+  const at = seriesId.indexOf(SERIES_ID_SEP);
+  if (at <= 0) return null;
+  return {
+    parameterId: seriesId.slice(0, at),
+    machineId: seriesId.slice(at + SERIES_ID_SEP.length),
+  };
+}
 
 export function bucketMsFor(sampleIntervalSeconds: number | null | undefined): number {
   const seconds =
@@ -45,10 +67,6 @@ export function bucketMsFor(sampleIntervalSeconds: number | null | undefined): n
       ? sampleIntervalSeconds
       : DEFAULT_BUCKET_SECONDS;
   return Math.max(1, Math.round(seconds)) * 1000;
-}
-
-function bucketStart(t: number, bucketMs: number, tMin: number): number {
-  return tMin + Math.floor((t - tMin) / bucketMs) * bucketMs;
 }
 
 type FiniteSample = { t: number; value: number };
@@ -74,14 +92,210 @@ function lastPlanOf(points: TrendSample[] | undefined): FiniteSample | null {
   return samples.at(-1) ?? null;
 }
 
-type MachineBucketValue = { t: number; value: number };
+function machineLabel(slice: MachineSeriesSlice): string {
+  return slice.machineName?.trim() || slice.machineId;
+}
+
+function seriesLabel(paramLabel: string, slice: MachineSeriesSlice, alone: boolean): string {
+  const name = machineLabel(slice);
+  return alone ? name : `${name} · ${paramLabel}`;
+}
 
 /**
- * Display range for the aggregate series.
- * - report (post-plan cumulative sum): 0 … sum of latest plan targets
- * - sum of ordinary metrics: n × per-machine bounds
- * - count: 0 … n
+ * Plan targets stay in force until replaced. Without a trailing hold the step
+ * line stops at the last change instead of the shared X window end.
  */
+export function holdPlanToWindowEnd(points: TrendSample[], tMax: number): TrendSample[] {
+  if (points.length === 0) return points;
+  const last = points[points.length - 1]!;
+  if (typeof last.value !== "number" || !Number.isFinite(last.value)) return points;
+  const lastT = Date.parse(last.timestamp);
+  if (!Number.isFinite(lastT) || lastT >= tMax) return points;
+  return [...points, { timestamp: new Date(tMax).toISOString(), value: last.value }];
+}
+
+/** Restrict a formula lookup to one machine's slices. */
+export function scopeFormulaLookupToMachine(
+  lookup: FormulaSeriesLookup,
+  machineId: string,
+): FormulaSeriesLookup {
+  return {
+    sampleIntervalSeconds: lookup.sampleIntervalSeconds,
+    resolve(ref) {
+      const slices = lookup.resolve(ref);
+      if (!slices) return null;
+      const scoped = slices.filter((slice) => slice.machineId === machineId);
+      return scoped.length > 0 ? scoped : null;
+    },
+  };
+}
+
+function seriesColor(input: AggregateParamInput): string | null | undefined {
+  // Several machines of the same param share one admin color — drop it so the
+  // chart palette can distinguish lines when they share one plot.
+  return input.machines.length <= 1 ? input.color : null;
+}
+
+function perMachineReportSeries(
+  input: AggregateParamInput,
+  machine: MachineSeriesSlice,
+  timeDomain: { tMin: number; tMax: number },
+  alone: boolean,
+): TrendSeriesInput {
+  const planSlice = (input.planByMachine ?? []).find((row) => row.machineId === machine.machineId);
+  const planPoints = planSlice?.points ?? [];
+  const lastPlan = lastPlanOf(planPoints);
+  const points = holdPlanToWindowEnd(
+    sumSinceLastPlanSeries(
+      [machine],
+      planSlice ? [planSlice] : [],
+      timeDomain,
+      input.sampleIntervalSeconds,
+    ),
+    timeDomain.tMax,
+  );
+
+  return {
+    parameterId: aggregateSeriesId(input.parameterId, machine.machineId),
+    label: seriesLabel(input.label, machine, alone),
+    unit: input.unit,
+    rangeMin: 0,
+    rangeMax: lastPlan && lastPlan.value > 0 ? lastPlan.value : input.rangeMax,
+    color: seriesColor(input),
+    role: "report",
+    points,
+  };
+}
+
+function perMachinePlanSeries(
+  input: AggregateParamInput,
+  machine: MachineSeriesSlice,
+  timeDomain: { tMin: number; tMax: number },
+  alone: boolean,
+): TrendSeriesInput {
+  const { tMin, tMax } = timeDomain;
+  const events = finiteSamples(machine.points).filter(
+    (sample) => sample.t >= tMin && sample.t <= tMax,
+  );
+
+  const points: TrendSample[] = [];
+  let lastEmitted: number | null = null;
+  for (const event of events) {
+    if (lastEmitted != null && event.value === lastEmitted) continue;
+    points.push({ timestamp: new Date(event.t).toISOString(), value: event.value });
+    lastEmitted = event.value;
+  }
+
+  return {
+    parameterId: aggregateSeriesId(input.parameterId, machine.machineId),
+    label: seriesLabel(input.label, machine, alone),
+    unit: input.unit,
+    rangeMin: input.rangeMin,
+    rangeMax: input.rangeMax,
+    color: seriesColor(input),
+    role: "plan",
+    points: holdPlanToWindowEnd(points, tMax),
+  };
+}
+
+function perMachineMetricSeries(
+  input: AggregateParamInput,
+  machine: MachineSeriesSlice,
+  timeDomain: { tMin: number; tMax: number },
+  alone: boolean,
+): TrendSeriesInput {
+  const { tMin, tMax } = timeDomain;
+  const points: TrendSample[] = finiteSamples(machine.points)
+    .filter((sample) => sample.t >= tMin && sample.t <= tMax)
+    .map((sample) => ({
+      timestamp: new Date(sample.t).toISOString(),
+      value: sample.value,
+    }));
+
+  return {
+    parameterId: aggregateSeriesId(input.parameterId, machine.machineId),
+    label: seriesLabel(input.label, machine, alone),
+    unit: input.unit,
+    rangeMin: input.rangeMin,
+    rangeMax: input.rangeMax,
+    color: seriesColor(input),
+    role: input.role,
+    points,
+  };
+}
+
+function perMachineFormulaSeries(
+  input: AggregateParamInput,
+  machine: MachineSeriesSlice,
+  timeDomain: { tMin: number; tMax: number },
+  alone: boolean,
+): TrendSeriesInput {
+  const formula = (input.formula ?? "").trim();
+  const lookup = input.formulaLookup;
+  let points: TrendSample[] = [];
+  if (formula && lookup) {
+    const evaluated = evaluateFormulaSeries(
+      formula,
+      scopeFormulaLookupToMachine(lookup, machine.machineId),
+      timeDomain,
+    );
+    if (evaluated.ok) points = holdPlanToWindowEnd(evaluated.points, timeDomain.tMax);
+  }
+  return {
+    parameterId: aggregateSeriesId(input.parameterId, machine.machineId),
+    label: seriesLabel(input.label, machine, alone),
+    unit: input.unit,
+    rangeMin: input.rangeMin,
+    rangeMax: input.rangeMax,
+    color: seriesColor(input),
+    role: input.role,
+    points,
+  };
+}
+
+/**
+ * One selected parameter → one series per linked machine (no cross-machine
+ * combine). Formula / report / plan keep their per-machine semantics.
+ */
+export function perMachineParameterSeries(
+  input: AggregateParamInput,
+  machine: MachineSeriesSlice,
+  timeDomain: { tMin: number; tMax: number },
+  options?: { alone?: boolean },
+): TrendSeriesInput {
+  const alone = options?.alone === true;
+  const role = resolveParameterRole(input.label, input.parameterId, input.role);
+  if (role === "formula") {
+    return perMachineFormulaSeries(input, machine, timeDomain, alone);
+  }
+  if (role === "report") {
+    return perMachineReportSeries(input, machine, timeDomain, alone);
+  }
+  if (role === "plan") {
+    return perMachinePlanSeries(input, machine, timeDomain, alone);
+  }
+  return perMachineMetricSeries(input, machine, timeDomain, alone);
+}
+
+/**
+ * Expand selected parameters into per-machine series for the big chart.
+ * Order: parameters as given, machines in input.machines order.
+ */
+export function buildAggregateSeries(
+  params: AggregateParamInput[],
+  timeDomain: { tMin: number; tMax: number },
+): TrendSeriesInput[] {
+  const out: TrendSeriesInput[] = [];
+  for (const param of params) {
+    const alone = params.length === 1;
+    for (const machine of param.machines) {
+      out.push(perMachineParameterSeries(param, machine, timeDomain, { alone }));
+    }
+  }
+  return out;
+}
+
+/** @deprecated Kept for callers that still ask about scaled sum ranges. */
 export function aggregateDisplayRange(
   method: AggregateMethod,
   rangeMin: number | null,
@@ -108,217 +322,4 @@ export function aggregateDisplayRange(
     return { rangeMin: rangeMin * n, rangeMax: rangeMax * n };
   }
   return { rangeMin, rangeMax };
-}
-
-/**
- * Report aggregate: sawtooth sum of increments since each machine's latest
- * plan *as of that time* (resets when a new plan sample arrives). Endpoint
- * matches the progress ring; earlier segments remain visible so a live plan
- * heartbeat near tMax does not empty the series. Y 100% = sum of latest plans.
- * Last value is held to tMax like plan.
- */
-function aggregateReportSeries(
-  input: AggregateParamInput,
-  timeDomain: { tMin: number; tMax: number },
-): TrendSeriesInput {
-  const { tMax } = timeDomain;
-  const planById = new Map(
-    (input.planByMachine ?? []).map((row) => [row.machineId, row.points] as const),
-  );
-
-  let planTotal = 0;
-  let machinesWithPlan = 0;
-  for (const machine of input.machines) {
-    const lastPlan = lastPlanOf(planById.get(machine.machineId));
-    if (!lastPlan || lastPlan.value <= 0) continue;
-    machinesWithPlan += 1;
-    planTotal += lastPlan.value;
-  }
-
-  const points = holdPlanToWindowEnd(
-    sumSinceLastPlanSeries(
-      input.machines,
-      input.planByMachine ?? [],
-      timeDomain,
-      input.sampleIntervalSeconds,
-    ),
-    tMax,
-  );
-
-  const displayRange = aggregateDisplayRange("sum", input.rangeMin, input.rangeMax, machinesWithPlan, {
-    reportPlanTotal: planTotal > 0 ? planTotal : null,
-  });
-
-  return {
-    parameterId: input.parameterId,
-    label: input.label,
-    unit: input.unit,
-    rangeMin: displayRange.rangeMin,
-    rangeMax: displayRange.rangeMax,
-    color: input.color,
-    role: input.role,
-    points,
-  };
-}
-
-/**
- * Plan targets stay in force until replaced. Aggregate buckets only emit points
- * where samples exist (mid-bucket), so without a hold the line stops short of
- * the visible X window — especially with long plan intervals (e.g. 1h).
- */
-export function holdPlanToWindowEnd(points: TrendSample[], tMax: number): TrendSample[] {
-  if (points.length === 0) return points;
-  const last = points[points.length - 1]!;
-  if (typeof last.value !== "number" || !Number.isFinite(last.value)) return points;
-  const lastT = Date.parse(last.timestamp);
-  if (!Number.isFinite(lastT) || lastT >= tMax) return points;
-  return [...points, { timestamp: new Date(tMax).toISOString(), value: last.value }];
-}
-
-/**
- * Per machine: one value per bucket = last finite sample in that bucket.
- * Then combine across machines with the parameter's aggregate method.
- *
- * Report role is special — see {@link aggregateReportSeries}.
- * Plan role holds the last aggregate value to tMax so the series reaches the
- * right edge of the shared X window.
- *
- * - sum / avg / min / max: over machine bucket values
- * - last: the finite sample with the latest timestamp among all machines in the bucket
- * - count: number of machines that contributed a finite sample in the bucket
- */
-function aggregateFormulaSeries(
-  input: AggregateParamInput,
-  timeDomain: { tMin: number; tMax: number },
-): TrendSeriesInput {
-  const formula = (input.formula ?? "").trim();
-  const lookup = input.formulaLookup;
-  let points: TrendSample[] = [];
-  if (formula && lookup) {
-    const evaluated = evaluateFormulaSeries(formula, lookup, timeDomain);
-    if (evaluated.ok) points = holdPlanToWindowEnd(evaluated.points, timeDomain.tMax);
-  }
-  return {
-    parameterId: input.parameterId,
-    label: input.label,
-    unit: input.unit,
-    rangeMin: input.rangeMin,
-    rangeMax: input.rangeMax,
-    color: input.color,
-    role: input.role,
-    points,
-  };
-}
-
-export function aggregateParameterSeries(
-  input: AggregateParamInput,
-  timeDomain: { tMin: number; tMax: number },
-): TrendSeriesInput {
-  const role = resolveParameterRole(input.label, input.parameterId, input.role);
-  if (role === "formula") {
-    return aggregateFormulaSeries(input, timeDomain);
-  }
-  if (role === "report") {
-    return aggregateReportSeries(
-      { ...input, aggregateMethod: "sum" },
-      timeDomain,
-    );
-  }
-
-  const bucketMs = bucketMsFor(input.sampleIntervalSeconds);
-  const { tMin, tMax } = timeDomain;
-  const machineCount = input.machines.length;
-
-  /** bucketStart → list of per-machine contributions (with their sample times) */
-  const buckets = new Map<number, MachineBucketValue[]>();
-
-  for (const machine of input.machines) {
-    const byBucket = new Map<number, MachineBucketValue>();
-    for (const point of machine.points) {
-      if (!point || typeof point.timestamp !== "string") continue;
-      const t = Date.parse(point.timestamp);
-      if (!Number.isFinite(t) || t < tMin || t > tMax) continue;
-      if (typeof point.value !== "number" || !Number.isFinite(point.value)) continue;
-      const start = bucketStart(t, bucketMs, tMin);
-      const prev = byBucket.get(start);
-      if (!prev || t >= prev.t) {
-        byBucket.set(start, { t, value: point.value });
-      }
-    }
-    for (const [start, entry] of byBucket) {
-      const list = buckets.get(start) ?? [];
-      list.push(entry);
-      buckets.set(start, list);
-    }
-  }
-
-  const starts = [...buckets.keys()].sort((a, b) => a - b);
-  const points: TrendSample[] = starts.map((start) => {
-    const contributions = buckets.get(start) ?? [];
-    const values = contributions.map((entry) => entry.value);
-    let value: number | null = null;
-    switch (input.aggregateMethod) {
-      case "sum":
-        value = values.length === 0 ? null : values.reduce((acc, item) => acc + item, 0);
-        break;
-      case "avg":
-        value =
-          values.length === 0
-            ? null
-            : values.reduce((acc, item) => acc + item, 0) / values.length;
-        break;
-      case "min":
-        value = values.length === 0 ? null : Math.min(...values);
-        break;
-      case "max":
-        value = values.length === 0 ? null : Math.max(...values);
-        break;
-      case "count":
-        value = values.length;
-        break;
-      case "last": {
-        if (contributions.length === 0) {
-          value = null;
-        } else {
-          let best = contributions[0];
-          for (let index = 1; index < contributions.length; index += 1) {
-            if (contributions[index].t >= best.t) best = contributions[index];
-          }
-          value = best.value;
-        }
-        break;
-      }
-      default:
-        value = null;
-    }
-    return {
-      timestamp: new Date(start + bucketMs / 2).toISOString(),
-      value,
-    };
-  });
-
-  const displayRange = aggregateDisplayRange(
-    input.aggregateMethod,
-    input.rangeMin,
-    input.rangeMax,
-    machineCount,
-  );
-
-  return {
-    parameterId: input.parameterId,
-    label: input.label,
-    unit: input.unit,
-    rangeMin: displayRange.rangeMin,
-    rangeMax: displayRange.rangeMax,
-    color: input.color,
-    role: input.role,
-    points: role === "plan" ? holdPlanToWindowEnd(points, tMax) : points,
-  };
-}
-
-export function buildAggregateSeries(
-  params: AggregateParamInput[],
-  timeDomain: { tMin: number; tMax: number },
-): TrendSeriesInput[] {
-  return params.map((param) => aggregateParameterSeries(param, timeDomain));
 }

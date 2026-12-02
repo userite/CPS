@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { BlondinaInputError, nextGeneratedValue, normalizeColor, openBlondina } from "./blondina";
+import {
+  BlondinaInputError,
+  isPieceCountUnit,
+  nextGeneratedValue,
+  normalizeColor,
+  openBlondina,
+  quantizeGeneratedSample,
+} from "./blondina";
 
 describe("blondina", () => {
   it("seeds four machines and four parameters without ranges", () => {
@@ -16,6 +23,49 @@ describe("blondina", () => {
       true,
     );
     expect(state.measurementCount).toBe(0);
+    db.close();
+  });
+
+  it("treats бр as a piece-count unit and quantizes to whole integers", () => {
+    expect(isPieceCountUnit("бр")).toBe(true);
+    expect(isPieceCountUnit(" бр. ")).toBe(true);
+    expect(isPieceCountUnit("об/мин")).toBe(false);
+    expect(quantizeGeneratedSample(12.4, "бр")).toBe(12);
+    expect(quantizeGeneratedSample(12.6, "бр")).toBe(13);
+    expect(quantizeGeneratedSample(12.4567, "об/мин")).toBe(12.457);
+  });
+
+  it("generates whole integers for parameters with unit бр", () => {
+    const db = openBlondina(":memory:");
+    const good = db.getState().parameters.find((parameter) => parameter.id === "good_count");
+    expect(good?.unit).toBe("бр");
+    db.updateParameter({
+      id: good!.id,
+      label: good!.label,
+      unit: good!.unit,
+      rangeMin: 0,
+      rangeMax: 50,
+      sampleIntervalSeconds: 60,
+      machineIds: ["LATHE_01"],
+    });
+
+    const period = { from: "2026-10-30T10:00:00.000Z", to: "2026-10-30T10:10:00.000Z" };
+    // Alternate random draws so the walk leaves mid-range and needs rounding.
+    let tick = 0;
+    const random = () => {
+      tick += 1;
+      return tick % 2 === 0 ? 0.11 : 0.89;
+    };
+    const generated = db.generate(period, random);
+    expect(generated.inserted).toBe(11);
+    const rows = db.listMeasurements({ machineId: "LATHE_01", parameterId: "good_count", limit: 20 });
+    expect(rows).toHaveLength(11);
+    expect(rows.every((row) => row.value != null && Number.isInteger(row.value))).toBe(true);
+
+    expect(db.appendDueSamples(new Date("2026-10-30T10:11:00.000Z"), random, 1)).toBe(1);
+    const live = db.listMeasurements({ machineId: "LATHE_01", parameterId: "good_count", limit: 1 });
+    expect(live[0]?.value).not.toBeNull();
+    expect(Number.isInteger(live[0]!.value)).toBe(true);
     db.close();
   });
 
@@ -208,6 +258,45 @@ describe("blondina", () => {
     db.close();
   });
 
+  it("filters recent measurements by one parameter and optionally machine", () => {
+    const db = openBlondina(":memory:");
+    const spindle = db.getState().parameters.find((parameter) => parameter.id === "spindle_speed")!;
+    const idle = db.getState().parameters.find((parameter) => parameter.id === "idle_time")!;
+    db.updateParameter({
+      ...spindle,
+      rangeMin: 0,
+      rangeMax: 1000,
+      sampleIntervalSeconds: 60,
+      machineIds: ["LATHE_01", "LATHE_02"],
+    });
+    db.updateParameter({
+      ...idle,
+      rangeMin: 0,
+      rangeMax: 100,
+      sampleIntervalSeconds: 60,
+      machineIds: ["LATHE_01", "LATHE_02"],
+    });
+    const period = { from: "2026-10-30T10:00:00.000Z", to: "2026-10-30T10:05:00.000Z" };
+    db.generate(period, () => 0.5);
+
+    const byParameter = db.listMeasurements({ parameterId: "spindle_speed", limit: 50 });
+    expect(byParameter.length).toBeGreaterThan(0);
+    expect(byParameter.every((row) => row.parameterId === "spindle_speed")).toBe(true);
+    expect(byParameter.some((row) => row.machineId === "LATHE_01")).toBe(true);
+    expect(byParameter.some((row) => row.machineId === "LATHE_02")).toBe(true);
+
+    const combined = db.listMeasurements({
+      machineId: "LATHE_01",
+      parameterId: "idle_time",
+      limit: 50,
+    });
+    expect(combined.length).toBeGreaterThan(0);
+    expect(combined.every((row) => row.machineId === "LATHE_01" && row.parameterId === "idle_time")).toBe(
+      true,
+    );
+    db.close();
+  });
+
   it("does not auto-generate status samples and records manual status with comment events", () => {
     const db = openBlondina(":memory:");
     db.createParameter({
@@ -257,6 +346,34 @@ describe("blondina", () => {
       "status_change",
     ]);
     expect(reading.statusEvents.some((event) => event.comment === "прогнозно 2 часа")).toBe(true);
+    db.close();
+  });
+
+  it("carries pre-window status into the strip so a new change keeps prior history", () => {
+    const db = openBlondina(":memory:");
+    db.createParameter({
+      id: "machine_status",
+      label: "Състояние",
+      role: "status",
+      states: [
+        { value: 0, label: "работи", color: "#3ddc97" },
+        { value: 1, label: "авария", color: "#e53935" },
+      ],
+      machineIds: ["LATHE_01"],
+    });
+
+    const windowMs = 60 * 60_000;
+    const beforeWindow = new Date(Date.now() - 2 * 60 * 60_000);
+    const nearEnd = new Date(Date.now() - 2 * 60_000);
+
+    db.setMachineStatus({ machineId: "LATHE_01", value: 0 }, beforeWindow);
+    db.setMachineStatus({ machineId: "LATHE_01", value: 1 }, nearEnd);
+
+    const reading = db.readDashboard(windowMs);
+    const machine = reading.machines.find((row) => row.id === "LATHE_01");
+    const statusPoints = machine?.series.find((s) => s.parameterId === "machine_status")?.points ?? [];
+    expect(statusPoints.map((point) => point.value)).toEqual([0, 1]);
+    expect(machine?.manualStatus?.label).toBe("авария");
     db.close();
   });
 });

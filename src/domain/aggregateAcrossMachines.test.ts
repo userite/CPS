@@ -1,191 +1,129 @@
 import { describe, expect, it } from "vitest";
 import {
-  aggregateDisplayRange,
-  aggregateParameterSeries,
+  aggregateSeriesId,
   bucketMsFor,
+  buildAggregateSeries,
   holdPlanToWindowEnd,
+  parseAggregateSeriesId,
+  perMachineParameterSeries,
+  scopeFormulaLookupToMachine,
 } from "./aggregateAcrossMachines";
+import type { FormulaMachineSlice, FormulaSeriesLookup } from "./formulaEval";
 
 const domain = {
   tMin: Date.parse("2026-11-23T10:00:00.000Z"),
   tMax: Date.parse("2026-11-23T11:00:00.000Z"),
 };
 
-describe("aggregateAcrossMachines", () => {
+describe("aggregateAcrossMachines per-machine", () => {
   it("uses sample interval as bucket width", () => {
     expect(bucketMsFor(30)).toBe(30_000);
     expect(bucketMsFor(null)).toBe(60_000);
   });
 
-  it("sums and averages per-machine bucket values", () => {
-    const base = {
+  it("builds series ids with machine suffix", () => {
+    expect(aggregateSeriesId("parts", "A")).toBe("parts@@A");
+    expect(parseAggregateSeriesId("parts@@A")).toEqual({
+      parameterId: "parts",
+      machineId: "A",
+    });
+  });
+
+  it("plots each machine separately for a metric (no cross-machine sum)", () => {
+    const input = {
       parameterId: "parts",
       label: "Детайли",
       unit: "бр",
       rangeMin: 0,
       rangeMax: 100,
+      aggregateMethod: "sum" as const,
       sampleIntervalSeconds: 60,
       machines: [
         {
           machineId: "A",
+          machineName: "Струг 1",
           points: [{ timestamp: "2026-11-23T10:00:10.000Z", value: 10 }],
         },
         {
           machineId: "B",
+          machineName: "Струг 2",
           points: [{ timestamp: "2026-11-23T10:00:20.000Z", value: 30 }],
         },
       ],
     };
 
-    const sum = aggregateParameterSeries({ ...base, aggregateMethod: "sum" }, domain);
-    expect(sum.points).toHaveLength(1);
-    expect(sum.points[0].value).toBe(40);
-
-    const avg = aggregateParameterSeries({ ...base, aggregateMethod: "avg" }, domain);
-    expect(avg.points[0].value).toBe(20);
-
-    const min = aggregateParameterSeries({ ...base, aggregateMethod: "min" }, domain);
-    expect(min.points[0].value).toBe(10);
-
-    const max = aggregateParameterSeries({ ...base, aggregateMethod: "max" }, domain);
-    expect(max.points[0].value).toBe(30);
-
-    const count = aggregateParameterSeries({ ...base, aggregateMethod: "count" }, domain);
-    expect(count.points[0].value).toBe(2);
+    const series = buildAggregateSeries([input], domain);
+    expect(series).toHaveLength(2);
+    expect(series[0]!.parameterId).toBe("parts@@A");
+    expect(series[0]!.points[0]!.value).toBe(10);
+    expect(series[0]!.rangeMax).toBe(100);
+    expect(series[1]!.parameterId).toBe("parts@@B");
+    expect(series[1]!.points[0]!.value).toBe(30);
+    // Alone (single selected param): labels are machine names only.
+    expect(series[0]!.label).toBe("Струг 1");
+    expect(series[1]!.label).toBe("Струг 2");
   });
 
-  it("scales sum/count display range by machine count", () => {
-    expect(aggregateDisplayRange("sum", 0, 100, 4)).toEqual({ rangeMin: 0, rangeMax: 400 });
-    expect(aggregateDisplayRange("avg", 0, 100, 4)).toEqual({ rangeMin: 0, rangeMax: 100 });
-    expect(aggregateDisplayRange("count", 0, 100, 4)).toEqual({ rangeMin: 0, rangeMax: 4 });
+  it("accumulates report only for that machine after its latest plan", () => {
+    const input = {
+      parameterId: "report",
+      label: "Отчет",
+      unit: "бр",
+      rangeMin: 1,
+      rangeMax: 25,
+      role: "report",
+      aggregateMethod: "sum" as const,
+      sampleIntervalSeconds: 60,
+      machines: [
+        {
+          machineId: "A",
+          machineName: "A",
+          points: [
+            { timestamp: "2026-11-23T10:00:10.000Z", value: 5 },
+            { timestamp: "2026-11-23T10:05:10.000Z", value: 3 },
+            { timestamp: "2026-11-23T10:06:10.000Z", value: 4 },
+          ],
+        },
+        {
+          machineId: "B",
+          machineName: "B",
+          points: [
+            { timestamp: "2026-11-23T10:00:10.000Z", value: 9 },
+            { timestamp: "2026-11-23T10:05:40.000Z", value: 2 },
+          ],
+        },
+      ],
+      planByMachine: [
+        {
+          machineId: "A",
+          points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 100 }],
+        },
+        {
+          machineId: "B",
+          points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 50 }],
+        },
+      ],
+    };
 
-    const series = aggregateParameterSeries(
-      {
-        parameterId: "parts",
-        label: "Детайли",
-        unit: "бр",
-        rangeMin: 0,
-        rangeMax: 100,
-        aggregateMethod: "sum",
-        sampleIntervalSeconds: 60,
-        machines: [
-          { machineId: "A", points: [{ timestamp: "2026-11-23T10:00:10.000Z", value: 10 }] },
-          { machineId: "B", points: [{ timestamp: "2026-11-23T10:00:20.000Z", value: 30 }] },
-        ],
-      },
-      domain,
-    );
-    expect(series.points[0].value).toBe(40);
-    expect(series.rangeMin).toBe(0);
-    expect(series.rangeMax).toBe(200);
+    const series = buildAggregateSeries([input], domain);
+    expect(series).toHaveLength(2);
+    const a = series.find((row) => row.parameterId === "report@@A")!;
+    const b = series.find((row) => row.parameterId === "report@@B")!;
+    expect(a.rangeMax).toBe(100);
+    expect(b.rangeMax).toBe(50);
+    expect(a.points.at(-1)?.value).toBe(7); // 3+4
+    expect(b.points.at(-1)?.value).toBe(2);
+    expect(Date.parse(a.points.at(-1)!.timestamp)).toBe(domain.tMax);
   });
 
-  it("accumulates report increments only after each machine's latest plan", () => {
-    expect(aggregateDisplayRange("sum", 1, 25, 2, { reportPlanTotal: 150 })).toEqual({
-      rangeMin: 0,
-      rangeMax: 150,
-    });
-
-    const series = aggregateParameterSeries(
-      {
-        parameterId: "report",
-        label: "Отчет",
-        unit: "бр",
-        rangeMin: 1,
-        rangeMax: 25,
-        role: "report",
-        aggregateMethod: "avg",
-        sampleIntervalSeconds: 60,
-        machines: [
-          {
-            machineId: "A",
-            points: [
-              { timestamp: "2026-11-23T10:00:10.000Z", value: 5 },
-              { timestamp: "2026-11-23T10:05:10.000Z", value: 3 },
-              { timestamp: "2026-11-23T10:06:10.000Z", value: 4 },
-            ],
-          },
-          {
-            machineId: "B",
-            points: [
-              { timestamp: "2026-11-23T10:00:10.000Z", value: 9 },
-              { timestamp: "2026-11-23T10:05:40.000Z", value: 2 },
-            ],
-          },
-        ],
-        planByMachine: [
-          {
-            machineId: "A",
-            points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 100 }],
-          },
-          {
-            machineId: "B",
-            points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 50 }],
-          },
-        ],
-      },
-      domain,
-    );
-
-    // Pre-plan samples (5 and 9) ignored; post-plan 3+4+2 = 9 at end.
-    expect(series.rangeMin).toBe(0);
-    expect(series.rangeMax).toBe(150);
-    expect(series.points.length).toBeGreaterThan(0);
-    expect(series.points.at(-1)?.value).toBe(9);
-    // First minute after plan: 3 (A) + 2 (B) in the same 60s bucket.
-    expect(series.points[0]?.value).toBe(5);
-    // Hold to window end.
-    expect(Date.parse(series.points.at(-1)!.timestamp)).toBe(domain.tMax);
-  });
-
-  it("keeps earlier report segments when a later plan heartbeat arrives", () => {
-    const series = aggregateParameterSeries(
-      {
-        parameterId: "report",
-        label: "Отчет",
-        unit: "бр",
-        rangeMin: 0,
-        rangeMax: 100,
-        role: "report",
-        aggregateMethod: "sum",
-        sampleIntervalSeconds: 60,
-        machines: [
-          {
-            machineId: "A",
-            points: [
-              { timestamp: "2026-11-23T10:10:00.000Z", value: 10 },
-              { timestamp: "2026-11-23T10:20:00.000Z", value: 7 },
-              { timestamp: "2026-11-23T10:50:00.000Z", value: 3 },
-            ],
-          },
-        ],
-        planByMachine: [
-          {
-            machineId: "A",
-            points: [
-              { timestamp: "2026-11-23T10:05:00.000Z", value: 100 },
-              { timestamp: "2026-11-23T10:40:00.000Z", value: 100 },
-            ],
-          },
-        ],
-      },
-      domain,
-    );
-
-    // After first plan: 10 then 17; reset at second plan; then 3.
-    expect(series.points.length).toBeGreaterThan(2);
-    const values = series.points.map((p) => p.value);
-    expect(values).toContain(10);
-    expect(values).toContain(17);
-    expect(values.at(-1)).toBe(3);
-  });
-
-  it("evaluates formula role with sum_since_last_plan / sum(last(plan))", () => {
-    const plan = [
+  it("evaluates formula per machine (report_vs_plan → one series each)", () => {
+    const plan: FormulaMachineSlice[] = [
       { machineId: "A", points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 100 }] },
       { machineId: "B", points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 50 }] },
+      { machineId: "C", points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 80 }] },
+      { machineId: "D", points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 40 }] },
     ];
-    const report = [
+    const report: FormulaMachineSlice[] = [
       {
         machineId: "A",
         points: [
@@ -197,60 +135,70 @@ describe("aggregateAcrossMachines", () => {
         machineId: "B",
         points: [{ timestamp: "2026-11-23T10:06:30.000Z", value: 15 }],
       },
+      {
+        machineId: "C",
+        points: [{ timestamp: "2026-11-23T10:06:00.000Z", value: 8 }],
+      },
+      {
+        machineId: "D",
+        points: [{ timestamp: "2026-11-23T10:06:00.000Z", value: 4 }],
+      },
     ];
-    const byKey = new Map<string, typeof plan>([
+    const byKey = new Map<string, FormulaMachineSlice[]>([
       ["plan", plan],
       ["report", report],
     ]);
-    const series = aggregateParameterSeries(
-      {
-        parameterId: "report_vs_plan",
-        label: "Отчет спрямо план",
-        unit: "",
-        rangeMin: 0,
-        rangeMax: 1,
-        role: "formula",
-        aggregateMethod: "sum",
-        formula: "sum_since_last_plan(report) / sum(last(plan))",
-        formulaLookup: {
-          sampleIntervalSeconds: 60,
-          resolve: (ref) => byKey.get(ref.toLowerCase()) ?? null,
-        },
-        machines: [],
-      },
-      domain,
-    );
-    expect(series.points.length).toBeGreaterThan(0);
-    expect(series.points.at(-1)?.value).toBeCloseTo(30 / 150, 6);
+    const lookup: FormulaSeriesLookup = {
+      sampleIntervalSeconds: 60,
+      resolve: (ref) => byKey.get(ref.toLowerCase()) ?? null,
+    };
+
+    const input = {
+      parameterId: "report_vs_plan",
+      label: "Отчет спрямо план",
+      unit: "",
+      rangeMin: 0,
+      rangeMax: 1,
+      role: "formula",
+      aggregateMethod: "sum" as const,
+      formula: "sum_since_last_plan(report) / sum(last(plan))",
+      formulaLookup: lookup,
+      machines: [
+        { machineId: "A", machineName: "М1", points: [] },
+        { machineId: "B", machineName: "М2", points: [] },
+        { machineId: "C", machineName: "М3", points: [] },
+        { machineId: "D", machineName: "М4", points: [] },
+      ],
+    };
+
+    const series = buildAggregateSeries([input], domain);
+    expect(series).toHaveLength(4);
+    expect(series.map((row) => row.parameterId)).toEqual([
+      "report_vs_plan@@A",
+      "report_vs_plan@@B",
+      "report_vs_plan@@C",
+      "report_vs_plan@@D",
+    ]);
+    expect(series[0]!.points.at(-1)?.value).toBeCloseTo(15 / 100, 6);
+    expect(series[1]!.points.at(-1)?.value).toBeCloseTo(15 / 50, 6);
+    expect(series[2]!.points.at(-1)?.value).toBeCloseTo(8 / 80, 6);
+    expect(series[3]!.points.at(-1)?.value).toBeCloseTo(4 / 40, 6);
   });
 
-  it("picks the latest sample across machines for last", () => {
-    const series = aggregateParameterSeries(
-      {
-        parameterId: "temp",
-        label: "Температура",
-        unit: "°C",
-        rangeMin: 0,
-        rangeMax: 100,
-        aggregateMethod: "last",
-        sampleIntervalSeconds: 60,
-        machines: [
-          {
-            machineId: "A",
-            points: [{ timestamp: "2026-11-23T10:00:10.000Z", value: 40 }],
-          },
-          {
-            machineId: "B",
-            points: [{ timestamp: "2026-11-23T10:00:40.000Z", value: 55 }],
-          },
-        ],
-      },
-      domain,
-    );
-    expect(series.points[0].value).toBe(55);
+  it("scopes formula lookup to one machine", () => {
+    const lookup: FormulaSeriesLookup = {
+      resolve: () => [
+        { machineId: "A", points: [{ timestamp: "2026-11-23T10:00:00.000Z", value: 1 }] },
+        { machineId: "B", points: [{ timestamp: "2026-11-23T10:00:00.000Z", value: 2 }] },
+      ],
+    };
+    const scoped = scopeFormulaLookupToMachine(lookup, "B");
+    expect(scoped.resolve("plan")).toEqual([
+      { machineId: "B", points: [{ timestamp: "2026-11-23T10:00:00.000Z", value: 2 }] },
+    ]);
   });
 
-  it("holds plan aggregate to tMax so the line reaches the window end", () => {
+  it("holds plan per machine to tMax", () => {
     const held = holdPlanToWindowEnd(
       [{ timestamp: "2026-11-23T10:30:00.000Z", value: 400 }],
       domain.tMax,
@@ -260,11 +208,8 @@ describe("aggregateAcrossMachines", () => {
       timestamp: new Date(domain.tMax).toISOString(),
       value: 400,
     });
-    expect(holdPlanToWindowEnd(held, domain.tMax)).toEqual(held);
 
-    // Hourly plan buckets place the last point at mid-bucket; without a hold
-    // the polyline stops well before the shared X domain end (~now).
-    const series = aggregateParameterSeries(
+    const series = perMachineParameterSeries(
       {
         parameterId: "plan",
         label: "План",
@@ -274,50 +219,62 @@ describe("aggregateAcrossMachines", () => {
         role: "plan",
         aggregateMethod: "sum",
         sampleIntervalSeconds: 3600,
-        machines: [
-          {
-            machineId: "A",
-            points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 100 }],
-          },
-          {
-            machineId: "B",
-            points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 50 }],
-          },
-        ],
+        machines: [],
+      },
+      {
+        machineId: "A",
+        machineName: "A",
+        points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 100 }],
       },
       domain,
+      { alone: true },
     );
-    expect(series.points.length).toBeGreaterThanOrEqual(2);
-    expect(series.points.at(-1)).toEqual({
-      timestamp: new Date(domain.tMax).toISOString(),
-      value: 150,
-    });
-    const prior = series.points.at(-2);
-    expect(prior?.value).toBe(150);
-    expect(Date.parse(prior!.timestamp)).toBeLessThan(domain.tMax);
+    expect(series.points).toEqual([
+      { timestamp: "2026-11-23T10:05:00.000Z", value: 100 },
+      { timestamp: new Date(domain.tMax).toISOString(), value: 100 },
+    ]);
+    expect(series.role).toBe("plan");
   });
 
-  it("does not hold non-plan metrics to tMax", () => {
-    const series = aggregateParameterSeries(
-      {
-        parameterId: "parts",
-        label: "Детайли",
-        unit: "бр",
-        rangeMin: 0,
-        rangeMax: 100,
-        role: "metric",
-        aggregateMethod: "sum",
-        sampleIntervalSeconds: 3600,
-        machines: [
-          {
-            machineId: "A",
-            points: [{ timestamp: "2026-11-23T10:05:00.000Z", value: 10 }],
-          },
-        ],
-      },
+  it("uses machine · param labels when several params are selected", () => {
+    const series = buildAggregateSeries(
+      [
+        {
+          parameterId: "parts",
+          label: "Детайли",
+          unit: "бр",
+          rangeMin: 0,
+          rangeMax: 100,
+          aggregateMethod: "avg",
+          machines: [
+            {
+              machineId: "A",
+              machineName: "Струг 1",
+              points: [{ timestamp: "2026-11-23T10:00:10.000Z", value: 10 }],
+            },
+          ],
+        },
+        {
+          parameterId: "temp",
+          label: "Температура",
+          unit: "°C",
+          rangeMin: 0,
+          rangeMax: 100,
+          aggregateMethod: "avg",
+          machines: [
+            {
+              machineId: "A",
+              machineName: "Струг 1",
+              points: [{ timestamp: "2026-11-23T10:00:10.000Z", value: 40 }],
+            },
+          ],
+        },
+      ],
       domain,
     );
-    expect(series.points).toHaveLength(1);
-    expect(Date.parse(series.points[0]!.timestamp)).toBeLessThan(domain.tMax);
+    expect(series.map((row) => row.label)).toEqual([
+      "Струг 1 · Детайли",
+      "Струг 1 · Температура",
+    ]);
   });
 });

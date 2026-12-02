@@ -19,6 +19,7 @@ import {
   type ParameterStateDef,
 } from "../domain/parameterRole";
 import { effectiveSampleIntervalMs } from "../config/dashboard";
+import { withStatusCarryForward } from "../domain/statusTimeline";
 import { getSampleSpeedFactor } from "./sampleSpeedFactor";
 
 export type { AggregateMethod };
@@ -196,7 +197,11 @@ export type Blondina = {
   readFirstObject: (windowMs: number) => FirstObjectReading;
   readDashboard: (windowMs: number) => DashboardReading;
   clearMeasurements: (machineId?: string) => number;
-  listMeasurements: (filter?: { machineId?: string; limit?: number }) => MeasurementRow[];
+  listMeasurements: (filter?: {
+    machineId?: string;
+    parameterId?: string;
+    limit?: number;
+  }) => MeasurementRow[];
   close: () => void;
 };
 
@@ -297,6 +302,23 @@ export function normalizeColor(value: unknown): string | null {
 
 /** Chance a generated sample may leave [min, max] (still within ±20% slack). */
 export const GENERATED_OUTSIDE_CHANCE = 0.08;
+
+/** Piece/count unit (`бр`): sample values must be whole integers. */
+export function isPieceCountUnit(unit: string | null | undefined): boolean {
+  const trimmed = String(unit ?? "")
+    .trim()
+    .toLocaleLowerCase("bg-BG");
+  return trimmed === "бр" || trimmed === "бр.";
+}
+
+/**
+ * Quantize a generated sample for storage/display.
+ * Count units (`бр`) → integers; other units keep milli precision.
+ */
+export function quantizeGeneratedSample(value: number, unit: string | null | undefined): number {
+  if (isPieceCountUnit(unit)) return Math.round(value);
+  return Math.round(value * 1000) / 1000;
+}
 
 /**
  * Random walk around the configured range. Most samples stay in-range;
@@ -804,7 +826,7 @@ export function openBlondina(dbPath: string): Blondina {
       const series = db
         .prepare(
           `SELECT mp.machine_id AS machineId, mp.parameter_id AS parameterId,
-                  p.range_min AS rangeMin, p.range_max AS rangeMax,
+                  p.unit AS unit, p.range_min AS rangeMin, p.range_max AS rangeMax,
                   p.sample_interval_seconds AS sampleIntervalSeconds, p.role AS role
            FROM cps_machine_parameter mp
            JOIN cps_parameter p ON p.id = mp.parameter_id`,
@@ -814,6 +836,7 @@ export function openBlondina(dbPath: string): Blondina {
       const runnable: Array<{
         machineId: string;
         parameterId: string;
+        unit: string;
         rangeMin: number;
         rangeMax: number;
         stepMs: number;
@@ -850,6 +873,7 @@ export function openBlondina(dbPath: string): Blondina {
         runnable.push({
           machineId: String(row.machineId),
           parameterId: String(row.parameterId),
+          unit: String(row.unit ?? ""),
           rangeMin,
           rangeMax,
           stepMs: interval * 1000,
@@ -875,7 +899,7 @@ export function openBlondina(dbPath: string): Blondina {
           let current = item.rangeMin + random() * span;
           for (let time = fromMs; time <= toMs; time += item.stepMs) {
             current = nextGeneratedValue(current, item.rangeMin, item.rangeMax, random);
-            const value = span === 0 ? item.rangeMin : Math.round(current * 1000) / 1000;
+            const value = quantizeGeneratedSample(span === 0 ? item.rangeMin : current, item.unit);
             insert.run(item.machineId, item.parameterId, new Date(time).toISOString(), value);
             inserted += 1;
           }
@@ -893,7 +917,7 @@ export function openBlondina(dbPath: string): Blondina {
       const series = db
         .prepare(
           `SELECT mp.machine_id AS machineId, mp.parameter_id AS parameterId,
-                  p.range_min AS rangeMin, p.range_max AS rangeMax,
+                  p.unit AS unit, p.range_min AS rangeMin, p.range_max AS rangeMax,
                   p.sample_interval_seconds AS sampleIntervalSeconds, p.role AS role
            FROM cps_machine_parameter mp
            JOIN cps_parameter p ON p.id = mp.parameter_id
@@ -927,9 +951,10 @@ export function openBlondina(dbPath: string): Blondina {
           const rangeMin = Number(row.rangeMin);
           const rangeMax = Number(row.rangeMax);
           const span = rangeMax - rangeMin;
+          const unit = String(row.unit ?? "");
           const previous = last && last.value != null ? Number(last.value) : rangeMin + random() * span;
           const next = nextGeneratedValue(previous, rangeMin, rangeMax, random);
-          const value = span === 0 ? rangeMin : Math.round(next * 1000) / 1000;
+          const value = quantizeGeneratedSample(span === 0 ? rangeMin : next, unit);
           insert.run(String(row.machineId), String(row.parameterId), now.toISOString(), value);
           inserted += 1;
         }
@@ -1156,6 +1181,26 @@ export function openBlondina(dbPath: string): Blondina {
           },
         ]),
       );
+      // Last status_change before the window — carry into strip so history survives a new tip.
+      const statusCarryRows = db
+        .prepare(
+          `SELECT e.machine_id AS machineId, e.parameter_id AS parameterId,
+                  e.status_value AS statusValue
+           FROM cps_status_event e
+           INNER JOIN (
+             SELECT machine_id, parameter_id, MAX(id) AS maxId
+             FROM cps_status_event
+             WHERE kind = 'status_change' AND created_at < ?
+             GROUP BY machine_id, parameter_id
+           ) latest ON latest.maxId = e.id`,
+        )
+        .all(since);
+      const statusCarryByKey = new Map(
+        statusCarryRows.map((row) => [
+          `${String(row.machineId)}\0${String(row.parameterId)}`,
+          Number(row.statusValue),
+        ]),
+      );
       const statusEventRows = db
         .prepare(
           `SELECT e.id AS id, e.machine_id AS machineId, m.name AS machineName,
@@ -1197,6 +1242,34 @@ export function openBlondina(dbPath: string): Blondina {
               const parameterId = String(link.parameterId);
               const label = String(link.label);
               const unit = String(link.unit ?? "");
+              const role = resolveParameterRole(
+                label,
+                parameterId,
+                link.role == null ? null : String(link.role),
+              );
+              const measurementPoints = samples
+                .filter(
+                  (sample) =>
+                    sample.machineId === machine.id && sample.parameterId === parameterId,
+                )
+                .map((sample) => ({
+                  timestamp: String(sample.timestamp),
+                  value: sample.value == null ? null : Number(sample.value),
+                }));
+              const statusKey = `${machineId}\0${parameterId}`;
+              const carryValue = statusCarryByKey.get(statusKey);
+              const inWindowStatusChanges = statusEvents
+                .filter(
+                  (event) =>
+                    event.machineId === machineId &&
+                    event.parameterId === parameterId &&
+                    event.kind === "status_change",
+                )
+                .map((event) => ({ timestamp: event.createdAt, value: event.value }));
+              const points =
+                role === "status" && (inWindowStatusChanges.length > 0 || carryValue != null)
+                  ? withStatusCarryForward(inWindowStatusChanges, carryValue, since)
+                  : measurementPoints;
               return {
                 parameterId,
                 label,
@@ -1204,11 +1277,7 @@ export function openBlondina(dbPath: string): Blondina {
                 rangeMin: link.rangeMin == null ? null : Number(link.rangeMin),
                 rangeMax: link.rangeMax == null ? null : Number(link.rangeMax),
                 color: link.color == null ? null : String(link.color),
-                role: resolveParameterRole(
-                  label,
-                  parameterId,
-                  link.role == null ? null : String(link.role),
-                ),
+                role,
                 aggregateMethod: resolveAggregateMethod(
                   label,
                   parameterId,
@@ -1221,15 +1290,7 @@ export function openBlondina(dbPath: string): Blondina {
                     : Number(link.sampleIntervalSeconds),
                 formula: link.formula == null ? null : String(link.formula),
                 states: statesMap.get(parameterId) ?? [],
-                points: samples
-                  .filter(
-                    (sample) =>
-                      sample.machineId === machine.id && sample.parameterId === parameterId,
-                  )
-                  .map((sample) => ({
-                    timestamp: String(sample.timestamp),
-                    value: sample.value == null ? null : Number(sample.value),
-                  })),
+                points,
               };
             });
           const latest = latestByMachine.get(machineId);
@@ -1289,32 +1350,30 @@ export function openBlondina(dbPath: string): Blondina {
     },
     listMeasurements(filter = {}) {
       const limit = Math.min(Math.max(filter.limit ?? 40, 1), 200);
-      const rows = filter.machineId
-        ? db
-            .prepare(
-              `SELECT m.id AS machineId, m.name AS machineName,
-                      p.id AS parameterId, p.label AS parameterLabel, p.unit AS unit,
-                      s.measured_at AS measuredAt, s.value AS value
-               FROM cps_measurement s
-               JOIN cps_machine m ON m.id = s.machine_id
-               JOIN cps_parameter p ON p.id = s.parameter_id
-               WHERE s.machine_id = ?
-               ORDER BY s.measured_at DESC
-               LIMIT ?`,
-            )
-            .all(filter.machineId, limit)
-        : db
-            .prepare(
-              `SELECT m.id AS machineId, m.name AS machineName,
-                      p.id AS parameterId, p.label AS parameterLabel, p.unit AS unit,
-                      s.measured_at AS measuredAt, s.value AS value
-               FROM cps_measurement s
-               JOIN cps_machine m ON m.id = s.machine_id
-               JOIN cps_parameter p ON p.id = s.parameter_id
-               ORDER BY s.measured_at DESC
-               LIMIT ?`,
-            )
-            .all(limit);
+      const clauses: string[] = [];
+      const params: Array<string | number> = [];
+      if (filter.machineId) {
+        clauses.push("s.machine_id = ?");
+        params.push(filter.machineId);
+      }
+      if (filter.parameterId) {
+        clauses.push("s.parameter_id = ?");
+        params.push(filter.parameterId);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const rows = db
+        .prepare(
+          `SELECT m.id AS machineId, m.name AS machineName,
+                  p.id AS parameterId, p.label AS parameterLabel, p.unit AS unit,
+                  s.measured_at AS measuredAt, s.value AS value
+           FROM cps_measurement s
+           JOIN cps_machine m ON m.id = s.machine_id
+           JOIN cps_parameter p ON p.id = s.parameter_id
+           ${where}
+           ORDER BY s.measured_at DESC
+           LIMIT ?`,
+        )
+        .all(...params, limit);
       return rows.map((row) => ({
         machineId: String(row.machineId),
         machineName: String(row.machineName),

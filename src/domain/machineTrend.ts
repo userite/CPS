@@ -146,6 +146,24 @@ export function splitOutsideRuns(segment: TrendPoint[]): { points: TrendPoint[];
   return runs;
 }
 
+/**
+ * Step-after (stair) polyline: hold the previous Y horizontally until the next
+ * X, then jump vertically. Right angles only — no diagonal between samples.
+ */
+export function toStepAfterPoints(points: TrendPoint[]): TrendPoint[] {
+  if (points.length < 2) return points;
+  const out: TrendPoint[] = [points[0]!];
+  for (let index = 1; index < points.length; index += 1) {
+    const prev = points[index - 1]!;
+    const curr = points[index]!;
+    if (prev.x !== curr.x && prev.y !== curr.y) {
+      out.push({ ...prev, x: curr.x });
+    }
+    out.push(curr);
+  }
+  return out;
+}
+
 export function buildMachineTrend(
   series: TrendSeriesInput[],
   orderedIds: string[],

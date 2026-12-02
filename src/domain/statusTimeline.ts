@@ -45,9 +45,38 @@ function stateFor(value: number, states: ParameterStateDef[]): ParameterStateDef
 }
 
 /**
+ * Prepend the last known status from before the chart window.
+ * Without this, a pre-window manual status paints a full-width strip, then a new
+ * mid-window change (e.g. Авария) leaves only a tip — prior history was never in `points`.
+ */
+export function withStatusCarryForward(
+  inWindowPoints: StatusSample[],
+  carryValue: number | null | undefined,
+  windowStart: string,
+): StatusSample[] {
+  const startT = Date.parse(windowStart);
+  const cleaned = inWindowPoints
+    .filter(
+      (point): point is StatusSample & { value: number } =>
+        !!point &&
+        typeof point.timestamp === "string" &&
+        typeof point.value === "number" &&
+        Number.isFinite(point.value),
+    )
+    .map((point) => ({ timestamp: point.timestamp, value: point.value }))
+    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  if (carryValue == null || !Number.isFinite(carryValue) || !Number.isFinite(startT)) {
+    return cleaned;
+  }
+  const firstT = cleaned[0] ? Date.parse(cleaned[0].timestamp) : Number.NaN;
+  if (Number.isFinite(firstT) && firstT <= startT) return cleaned;
+  return [{ timestamp: new Date(startT).toISOString(), value: carryValue }, ...cleaned];
+}
+
+/**
  * Merge an authoritative current status into strip samples.
- * Drops series points after the current event (stale generated/orphan measurements)
- * and ensures a sample so the trailing segment matches ring/button.
+ * Keeps samples before the current event, drops stale generated/orphan measurements
+ * at/after it, and appends the current value so the trailing segment matches ring/button.
  */
 export function pointsWithCurrentStatus(
   points: StatusSample[],

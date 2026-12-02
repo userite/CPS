@@ -12,6 +12,7 @@ import {
   rangeFromStates,
 } from "../domain/normalizeParameterStates";
 import { resolveParameterRole, type ParameterStateDef } from "../domain/parameterRole";
+import { withStatusCarryForward } from "../domain/statusTimeline";
 import { effectiveSampleIntervalMs } from "../config/dashboard";
 import {
   BlondinaInputError,
@@ -21,6 +22,7 @@ import {
   normalizeRange,
   normalizeStatusComment,
   numberOrNull,
+  quantizeGeneratedSample,
   requireId,
   requireName,
   text,
@@ -116,6 +118,7 @@ type LinkRecord = {
 type SeriesRecord = {
   machineId: string;
   parameterId: string;
+  unit: string | null;
   rangeMin: number | null;
   rangeMax: number | null;
   sampleIntervalSeconds: number | null;
@@ -623,7 +626,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
       if (fromMs > toMs) throw new BlondinaInputError("Началото на периода е след края.");
       const series = await pool.request().query<SeriesRecord>(`
         SELECT mp.machine_id AS machineId, mp.parameter_id AS parameterId,
-               p.range_min AS rangeMin, p.range_max AS rangeMax,
+               p.unit AS unit, p.range_min AS rangeMin, p.range_max AS rangeMax,
                p.sample_interval_seconds AS sampleIntervalSeconds, p.role AS role
         FROM dbo.cps_machine_parameter mp
         JOIN dbo.cps_parameter p ON p.id = mp.parameter_id
@@ -632,6 +635,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
       const runnable: Array<{
         machineId: string;
         parameterId: string;
+        unit: string;
         rangeMin: number;
         rangeMax: number;
         stepMs: number;
@@ -668,6 +672,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         runnable.push({
           machineId: String(row.machineId),
           parameterId: String(row.parameterId),
+          unit: String(row.unit ?? ""),
           rangeMin,
           rangeMax,
           stepMs: interval * 1000,
@@ -685,7 +690,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         let current = item.rangeMin + random() * span;
         for (let time = fromMs; time <= toMs; time += item.stepMs) {
           current = nextGeneratedValue(current, item.rangeMin, item.rangeMax, random);
-          const value = span === 0 ? item.rangeMin : Math.round(current * 1000) / 1000;
+          const value = quantizeGeneratedSample(span === 0 ? item.rangeMin : current, item.unit);
           pending.push({
             machineId: item.machineId,
             parameterId: item.parameterId,
@@ -710,7 +715,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
       if (!Number.isFinite(nowMs)) return 0;
       const series = await pool.request().query<SeriesRecord>(`
         SELECT mp.machine_id AS machineId, mp.parameter_id AS parameterId,
-               p.range_min AS rangeMin, p.range_max AS rangeMax,
+               p.unit AS unit, p.range_min AS rangeMin, p.range_max AS rangeMax,
                p.sample_interval_seconds AS sampleIntervalSeconds, p.role AS role
         FROM dbo.cps_machine_parameter mp
         JOIN dbo.cps_parameter p ON p.id = mp.parameter_id
@@ -740,9 +745,10 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         const rangeMin = Number(row.rangeMin);
         const rangeMax = Number(row.rangeMax);
         const span = rangeMax - rangeMin;
+        const unit = String(row.unit ?? "");
         const previousValue = previous && previous.value != null ? Number(previous.value) : rangeMin + random() * span;
         const next = nextGeneratedValue(previousValue, rangeMin, rangeMax, random);
-        const value = span === 0 ? rangeMin : Math.round(next * 1000) / 1000;
+        const value = quantizeGeneratedSample(span === 0 ? rangeMin : next, unit);
         pending.push({
           machineId: String(row.machineId),
           parameterId: String(row.parameterId),
@@ -1027,6 +1033,30 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
           },
         ]),
       );
+      const statusCarryQuery = await pool
+        .request()
+        .input("since", sql.DateTime2, since)
+        .query<{
+          machineId: string;
+          parameterId: string;
+          statusValue: number;
+        }>(`
+          SELECT e.machine_id AS machineId, e.parameter_id AS parameterId,
+                 e.status_value AS statusValue
+          FROM dbo.cps_status_event e
+          INNER JOIN (
+            SELECT machine_id, parameter_id, MAX(id) AS maxId
+            FROM dbo.cps_status_event
+            WHERE kind = N'status_change' AND created_at < @since
+            GROUP BY machine_id, parameter_id
+          ) latest ON latest.maxId = e.id
+        `);
+      const statusCarryByKey = new Map(
+        statusCarryQuery.recordset.map((row) => [
+          `${String(row.machineId)}\0${String(row.parameterId)}`,
+          Number(row.statusValue),
+        ]),
+      );
       const statusEventQuery = await pool
         .request()
         .input("since", sql.DateTime2, since)
@@ -1070,6 +1100,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
           createdAt: iso(row.createdAt),
         };
       });
+      const sinceIso = iso(since);
       return {
         machines: machines.recordset.map((machine) => {
           const machineId = String(machine.id);
@@ -1079,6 +1110,29 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
               const parameterId = String(link.parameterId);
               const label = String(link.label);
               const unit = String(link.unit ?? "");
+              const role = resolveParameterRole(label, parameterId, link.role);
+              const measurementPoints = samples.recordset
+                .filter(
+                  (sample) => sample.machineId === machine.id && sample.parameterId === parameterId,
+                )
+                .map((sample) => ({
+                  timestamp: iso(sample.measuredAt),
+                  value: sample.value == null ? null : Number(sample.value),
+                }));
+              const statusKey = `${machineId}\0${parameterId}`;
+              const carryValue = statusCarryByKey.get(statusKey);
+              const inWindowStatusChanges = statusEvents
+                .filter(
+                  (event) =>
+                    event.machineId === machineId &&
+                    event.parameterId === parameterId &&
+                    event.kind === "status_change",
+                )
+                .map((event) => ({ timestamp: event.createdAt, value: event.value }));
+              const points =
+                role === "status" && (inWindowStatusChanges.length > 0 || carryValue != null)
+                  ? withStatusCarryForward(inWindowStatusChanges, carryValue, sinceIso)
+                  : measurementPoints;
               return {
                 parameterId,
                 label,
@@ -1086,7 +1140,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
                 rangeMin: link.rangeMin == null ? null : Number(link.rangeMin),
                 rangeMax: link.rangeMax == null ? null : Number(link.rangeMax),
                 color: link.color == null ? null : String(link.color),
-                role: resolveParameterRole(label, parameterId, link.role),
+                role,
                 aggregateMethod: resolveAggregateMethod(
                   label,
                   parameterId,
@@ -1099,14 +1153,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
                     : Number(link.sampleIntervalSeconds),
                 formula: link.formula == null ? null : String(link.formula),
                 states: statesMap.get(parameterId) ?? [],
-                points: samples.recordset
-                  .filter(
-                    (sample) => sample.machineId === machine.id && sample.parameterId === parameterId,
-                  )
-                  .map((sample) => ({
-                    timestamp: iso(sample.measuredAt),
-                    value: sample.value == null ? null : Number(sample.value),
-                  })),
+                points,
               };
             });
           const latest = latestByMachine.get(machineId);
@@ -1173,26 +1220,26 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
     async listMeasurements(filter = {}) {
       const limit = Math.min(Math.max(filter.limit ?? 40, 1), 200);
       const request = pool.request().input("limit", sql.Int, limit);
-      const rows = filter.machineId
-        ? await request.input("machineId", sql.NVarChar(64), filter.machineId).query<MeasurementRecord>(`
-            SELECT TOP (@limit) m.id AS machineId, m.name AS machineName,
-                   p.id AS parameterId, p.label AS parameterLabel, p.unit AS unit,
-                   s.measured_at AS measuredAt, s.value AS value
-            FROM dbo.cps_measurement s
-            JOIN dbo.cps_machine m ON m.id = s.machine_id
-            JOIN dbo.cps_parameter p ON p.id = s.parameter_id
-            WHERE s.machine_id = @machineId
-            ORDER BY s.measured_at DESC
-          `)
-        : await request.query<MeasurementRecord>(`
-            SELECT TOP (@limit) m.id AS machineId, m.name AS machineName,
-                   p.id AS parameterId, p.label AS parameterLabel, p.unit AS unit,
-                   s.measured_at AS measuredAt, s.value AS value
-            FROM dbo.cps_measurement s
-            JOIN dbo.cps_machine m ON m.id = s.machine_id
-            JOIN dbo.cps_parameter p ON p.id = s.parameter_id
-            ORDER BY s.measured_at DESC
-          `);
+      const clauses: string[] = [];
+      if (filter.machineId) {
+        request.input("machineId", sql.NVarChar(64), filter.machineId);
+        clauses.push("s.machine_id = @machineId");
+      }
+      if (filter.parameterId) {
+        request.input("parameterId", sql.NVarChar(64), filter.parameterId);
+        clauses.push("s.parameter_id = @parameterId");
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const rows = await request.query<MeasurementRecord>(`
+        SELECT TOP (@limit) m.id AS machineId, m.name AS machineName,
+               p.id AS parameterId, p.label AS parameterLabel, p.unit AS unit,
+               s.measured_at AS measuredAt, s.value AS value
+        FROM dbo.cps_measurement s
+        JOIN dbo.cps_machine m ON m.id = s.machine_id
+        JOIN dbo.cps_parameter p ON p.id = s.parameter_id
+        ${where}
+        ORDER BY s.measured_at DESC
+      `);
       return rows.recordset.map((row) => ({
         machineId: String(row.machineId),
         machineName: String(row.machineName),
