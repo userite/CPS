@@ -41,9 +41,8 @@ export function DayOverview({
     .filter((share) => share.percent > 0)
     .map((share) => {
       const length = (share.percent / 100) * DONUT_C;
-      const gap = length > 16 ? 6 : 0;
-      const dash = Math.max(length - gap, Math.min(length, 2));
-      const arc = { ...share, dash, offset };
+      // Full arc length — no interstitial gaps; colored segments abut.
+      const arc = { ...share, dash: length, offset };
       offset += length;
       return arc;
     });
