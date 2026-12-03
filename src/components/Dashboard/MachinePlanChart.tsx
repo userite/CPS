@@ -7,6 +7,11 @@ import {
   buildMachinePlanReport,
   type PlanReportVertex,
 } from "../../domain/planReportChart";
+import {
+  downtimeIntervalsFromStatus,
+  gapSamplesAcrossDowntime,
+  splitVerticesAcrossDowntime,
+} from "../../domain/workingGaps";
 import type { DashboardMachine } from "../../server/blondina";
 
 const X_TICK_LEN = 1.1;
@@ -25,9 +30,26 @@ export function MachinePlanChart({
   orderedIds: string[];
   timeDomain: { tMin: number; tMax: number };
 }) {
-  const model = useMemo(
-    () => buildMachinePlanReport(machine.series, orderedIds, timeDomain),
-    [machine.series, orderedIds, timeDomain],
+  const downtimes = useMemo(() => {
+    const status = machine.series.find((series) => series.role === "status" && series.states.length > 0);
+    if (!status) return [];
+    return downtimeIntervalsFromStatus(status.points, status.states, timeDomain.tMin, timeDomain.tMax);
+  }, [machine.series, timeDomain.tMin, timeDomain.tMax]);
+  const model = useMemo(() => {
+    const series = machine.series.map((item) =>
+      item.role === "plan" || item.role === "report"
+        ? { ...item, points: gapSamplesAcrossDowntime(item.points, downtimes) }
+        : item,
+    );
+    return buildMachinePlanReport(series, orderedIds, timeDomain);
+  }, [machine.series, orderedIds, timeDomain, downtimes]);
+  const planSegments = useMemo(
+    () => splitVerticesAcrossDowntime(model.planStep, downtimes),
+    [model.planStep, downtimes],
+  );
+  const reportSegments = useMemo(
+    () => model.bands.flatMap((band) => splitVerticesAcrossDowntime(band.report, downtimes)),
+    [model.bands, downtimes],
   );
   const xTicks = useMemo(
     () => chartTimeTicks(timeDomain.tMin, timeDomain.tMax),
@@ -113,21 +135,24 @@ export function MachinePlanChart({
                 vectorEffect="non-scaling-stroke"
               />
             ))}
-            {model.planStep.length >= 2 ? (
-              <polyline
-                points={pointsOf(model.planStep)}
-                fill="none"
-                stroke={model.planColor}
-                strokeWidth="0.8"
-                strokeLinejoin="miter"
-                vectorEffect="non-scaling-stroke"
-              />
-            ) : null}
-            {model.bands.map((band, index) =>
-              band.report.length >= 2 ? (
+            {planSegments.map((segment, index) =>
+              segment.length >= 2 ? (
                 <polyline
-                  key={`report-${index}`}
-                  points={pointsOf(band.report)}
+                  key={`plan-seg-${index}`}
+                  points={pointsOf(segment)}
+                  fill="none"
+                  stroke={model.planColor}
+                  strokeWidth="0.8"
+                  strokeLinejoin="miter"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ) : null,
+            )}
+            {reportSegments.map((segment, index) =>
+              segment.length >= 2 ? (
+                <polyline
+                  key={`report-seg-${index}`}
+                  points={pointsOf(segment)}
                   fill="none"
                   stroke={model.reportColor}
                   strokeWidth="0.8"
@@ -137,24 +162,26 @@ export function MachinePlanChart({
                 />
               ) : null,
             )}
-            {model.planStep.map((point, index) => (
-              <circle
-                key={`plan-hit-${index}`}
-                className="trend-hit"
-                cx={point.x}
-                cy={point.y}
-                r="3.2"
-                onMouseEnter={() => setHover({ label: model.planLabel, point })}
-              >
-                <title>
-                  {`${model.planLabel}: ${formatNumber(point.value)}${unit} · ${formatTime(point.timestamp)}`}
-                </title>
-              </circle>
-            ))}
-            {model.bands.flatMap((band, bandIndex) =>
-              band.report.map((point, pointIndex) => (
+            {planSegments.flatMap((segment, segmentIndex) =>
+              segment.map((point, pointIndex) => (
                 <circle
-                  key={`report-hit-${bandIndex}-${pointIndex}`}
+                  key={`plan-hit-${segmentIndex}-${pointIndex}`}
+                  className="trend-hit"
+                  cx={point.x}
+                  cy={point.y}
+                  r="3.2"
+                  onMouseEnter={() => setHover({ label: model.planLabel, point })}
+                >
+                  <title>
+                    {`${model.planLabel}: ${formatNumber(point.value)}${unit} · ${formatTime(point.timestamp)}`}
+                  </title>
+                </circle>
+              )),
+            )}
+            {reportSegments.flatMap((segment, segmentIndex) =>
+              segment.map((point, pointIndex) => (
+                <circle
+                  key={`report-hit-${segmentIndex}-${pointIndex}`}
                   className="trend-hit"
                   cx={point.x}
                   cy={point.y}
