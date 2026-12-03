@@ -376,4 +376,74 @@ describe("blondina", () => {
     expect(machine?.manualStatus?.label).toBe("авария");
     db.close();
   });
+
+  it("pauses live and generate samples while manual status is not работи", () => {
+    const db = openBlondina(":memory:");
+    const spindle = db.getState().parameters.find((parameter) => parameter.id === "spindle_speed")!;
+    db.updateParameter({
+      ...spindle,
+      rangeMin: 0,
+      rangeMax: 1000,
+      sampleIntervalSeconds: 60,
+      machineIds: ["LATHE_01"],
+    });
+    db.createParameter({
+      id: "machine_status",
+      label: "Състояние",
+      role: "status",
+      states: [
+        { value: 0, label: "работи", color: "#3ddc97" },
+        { value: 1, label: "авария", color: "#e53935" },
+      ],
+      machineIds: ["LATHE_01"],
+    });
+
+    db.setMachineStatus({ machineId: "LATHE_01", value: 1 }, new Date("2026-10-30T09:00:00.000Z"));
+    expect(db.appendDueSamples(new Date("2026-10-30T10:00:00.000Z"), () => 0.5, 1)).toBe(0);
+    const paused = db.generate(
+      { from: "2026-10-30T10:00:00.000Z", to: "2026-10-30T10:01:00.000Z" },
+      () => 0.5,
+    );
+    expect(paused.inserted).toBe(0);
+    expect(paused.skipped.some((row) => row.reason.includes("работи"))).toBe(true);
+
+    db.setMachineStatus({ machineId: "LATHE_01", value: 0 }, new Date("2026-10-30T10:02:00.000Z"));
+    expect(db.appendDueSamples(new Date("2026-10-30T10:03:00.000Z"), () => 0.5, 1)).toBe(1);
+    db.close();
+  });
+
+  it("keeps status events after clearMeasurements and outside the chart window", () => {
+    const db = openBlondina(":memory:");
+    db.createParameter({
+      id: "machine_status",
+      label: "Състояние",
+      role: "status",
+      states: [
+        { value: 0, label: "работи", color: "#3ddc97" },
+        { value: 1, label: "авария", color: "#e53935" },
+      ],
+      machineIds: ["LATHE_01"],
+    });
+    const old = new Date(Date.now() - 5 * 60 * 60_000);
+    const recent = new Date(Date.now() - 5 * 60_000);
+    db.setMachineStatus({ machineId: "LATHE_01", value: 1, comment: "стар запис" }, old);
+    db.setMachineStatus({ machineId: "LATHE_01", value: 0 }, recent);
+
+    const spindle = db.getState().parameters.find((parameter) => parameter.id === "spindle_speed")!;
+    db.updateParameter({
+      ...spindle,
+      rangeMin: 0,
+      rangeMax: 100,
+      sampleIntervalSeconds: 60,
+      machineIds: ["LATHE_01"],
+    });
+    db.appendDueSamples(new Date(), () => 0.5, 1);
+    db.clearMeasurements("LATHE_01");
+
+    const reading = db.readDashboard(60 * 60_000);
+    expect(reading.statusEvents).toHaveLength(2);
+    expect(reading.statusEvents.some((event) => event.comment === "стар запис")).toBe(true);
+    expect(reading.machines.find((row) => row.id === "LATHE_01")?.manualStatus?.label).toBe("работи");
+    db.close();
+  });
 });

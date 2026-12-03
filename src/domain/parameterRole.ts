@@ -52,3 +52,12 @@ export const DEFAULT_STATUS_STATES: ParameterStateDef[] = [
   { value: 1, label: "авария", color: "#e53935" },
   { value: 2, label: "технологичен престой", color: "#f0b429" },
 ];
+
+/** Live/admin sample generation runs only while the machine's manual status is „работи“. */
+export const WORKING_STATUS_LABEL = "работи";
+
+export function isWorkingStatusLabel(label: string | null | undefined): boolean {
+  return String(label ?? "")
+    .trim()
+    .toLocaleLowerCase("bg-BG") === WORKING_STATUS_LABEL;
+}
