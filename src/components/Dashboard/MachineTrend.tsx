@@ -13,6 +13,7 @@ import {
 import { chartsOnLinear } from "../../domain/parameterRole";
 import { buildPlanProgress, type PlanProgress } from "../../domain/planProgress";
 import { buildStatusStrip, latestStatusOf, type StatusSegment } from "../../domain/statusTimeline";
+import { downtimeIntervalsFromStatus, gapSamplesAcrossDowntime } from "../../domain/workingGaps";
 import type { DashboardMachine } from "../../server/blondina";
 
 const STATUS_VIEW_H = 4;
@@ -93,9 +94,20 @@ export function MachineTrend({
   timeDomain: { tMin: number; tMax: number };
   onStatusChanged?: () => void;
 }) {
+  const downtimes = useMemo(() => {
+    const status = machine.series.find((series) => series.role === "status" && series.states.length > 0);
+    if (!status) return [];
+    return downtimeIntervalsFromStatus(status.points, status.states, timeDomain.tMin, timeDomain.tMax);
+  }, [machine.series, timeDomain.tMin, timeDomain.tMax]);
   const chartSeries = useMemo(
-    () => machine.series.filter((series) => chartsOnLinear(series.role)),
-    [machine.series],
+    () =>
+      machine.series
+        .filter((series) => chartsOnLinear(series.role))
+        .map((series) => ({
+          ...series,
+          points: gapSamplesAcrossDowntime(series.points, downtimes),
+        })),
+    [machine.series, downtimes],
   );
   const { lines, frameMin, frameMax } = useMemo(
     () => buildMachineTrend(chartSeries, orderedIds, timeDomain),
