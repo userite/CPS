@@ -1011,15 +1011,11 @@
   overflow: hidden;
 }
 
+/* left+right (not width%) so adjacent segments abut with no gray hairline. */
 .day-track i {
   position: absolute;
   top: 0;
   bottom: 0;
-}
-
-.day-track i.day-mark {
-  z-index: 2;
-  box-shadow: 0 0 0 1px var(--card);
 }
 
 .day-axis-line {

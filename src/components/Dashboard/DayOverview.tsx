@@ -119,18 +119,16 @@ export function DayOverview({
               <div className="day-track" aria-label={`${row.name}: ${row.segments.map((segment) => segment.label).join(", ") || "няма статус"}`}>
                 {row.segments.map((segment) => {
                   const span = tMax - tMin;
-                  const brief = segment.fraction < 0.012;
                   const startPct = ((segment.t0 - tMin) / span) * 100;
-                  const midPct = (((segment.t0 + segment.t1) / 2 - tMin) / span) * 100;
+                  const endPct = ((segment.t1 - tMin) / span) * 100;
                   return (
                     <i
                       key={`${row.id}-${segment.t0}`}
-                      className={brief ? "day-mark" : undefined}
-                      style={
-                        brief
-                          ? { left: `calc(${midPct}% - 4px)`, width: "8px", zIndex: 2, background: segment.color }
-                          : { left: `${startPct}%`, width: `${segment.fraction * 100}%`, zIndex: 1, background: segment.color }
-                      }
+                      style={{
+                        left: `${startPct}%`,
+                        right: `${100 - endPct}%`,
+                        background: segment.color,
+                      }}
                       title={`${segment.label} · ${formatTime(new Date(segment.t0).toISOString())} – ${formatTime(new Date(segment.t1).toISOString())}`}
                     />
                   );

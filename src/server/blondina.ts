@@ -14,6 +14,7 @@ import {
 } from "../domain/aggregateMethod";
 import { isValidFormula, parseFormula } from "../domain/formulaEval";
 import {
+  isWorkingStatusLabel,
   resolveParameterRole,
   type ParameterRole,
   type ParameterStateDef,
@@ -512,6 +513,34 @@ function stateMatching(
   return null;
 }
 
+/**
+ * Machines whose latest manual status is set and is not „работи“.
+ * No status event yet → not listed (sampling still allowed).
+ */
+function machinesNotWorking(db: DatabaseSync): Set<string> {
+  const statesMap = loadStatesMap(db);
+  const latest = db
+    .prepare(
+      `SELECT e.machine_id AS machineId, e.parameter_id AS parameterId,
+              e.status_value AS statusValue
+       FROM cps_status_event e
+       INNER JOIN (
+         SELECT machine_id, MAX(id) AS maxId
+         FROM cps_status_event
+         GROUP BY machine_id
+       ) latest ON latest.maxId = e.id`,
+    )
+    .all();
+  const blocked = new Set<string>();
+  for (const row of latest) {
+    const state = stateMatching(statesMap.get(String(row.parameterId)) ?? [], Number(row.statusValue));
+    if (state && !isWorkingStatusLabel(state.label)) {
+      blocked.add(String(row.machineId));
+    }
+  }
+  return blocked;
+}
+
 function normalizeAggregateMethodWrite(
   value: unknown,
   role: ParameterRole,
@@ -841,14 +870,16 @@ export function openBlondina(dbPath: string): Blondina {
         rangeMax: number;
         stepMs: number;
       }> = [];
+      const paused = machinesNotWorking(db);
       for (const row of series) {
         const rangeMin = row.rangeMin == null ? null : Number(row.rangeMin);
         const rangeMax = row.rangeMax == null ? null : Number(row.rangeMax);
         const interval = row.sampleIntervalSeconds == null ? null : Number(row.sampleIntervalSeconds);
         const role = parseParameterRole(row.role);
+        const machineId = String(row.machineId);
         if (role === "status") {
           skipped.push({
-            machineId: String(row.machineId),
+            machineId,
             parameterId: String(row.parameterId),
             reason: "статусът се задава ръчно от таблото",
           });
@@ -856,22 +887,30 @@ export function openBlondina(dbPath: string): Blondina {
         }
         if (role === "formula") {
           skipped.push({
-            machineId: String(row.machineId),
+            machineId,
             parameterId: String(row.parameterId),
             reason: "формулата се смята на общата графика",
           });
           continue;
         }
+        if (paused.has(machineId)) {
+          skipped.push({
+            machineId,
+            parameterId: String(row.parameterId),
+            reason: "машината не е в статус „работи“",
+          });
+          continue;
+        }
         if (rangeMin == null || rangeMax == null || interval == null) {
           skipped.push({
-            machineId: String(row.machineId),
+            machineId,
             parameterId: String(row.parameterId),
             reason: "липсва диапазон или честота",
           });
           continue;
         }
         runnable.push({
-          machineId: String(row.machineId),
+          machineId,
           parameterId: String(row.parameterId),
           unit: String(row.unit ?? ""),
           rangeMin,
@@ -914,6 +953,7 @@ export function openBlondina(dbPath: string): Blondina {
     appendDueSamples(now = new Date(), random = Math.random, speedFactor = getSampleSpeedFactor()) {
       const nowMs = now.getTime();
       if (!Number.isFinite(nowMs)) return 0;
+      const paused = machinesNotWorking(db);
       const series = db
         .prepare(
           `SELECT mp.machine_id AS machineId, mp.parameter_id AS parameterId,
@@ -944,8 +984,10 @@ export function openBlondina(dbPath: string): Blondina {
         for (const row of series) {
           const role = parseParameterRole(row.role);
           if (role === "status" || role === "formula") continue;
+          const machineId = String(row.machineId);
+          if (paused.has(machineId)) continue;
           const intervalMs = effectiveSampleIntervalMs(Number(row.sampleIntervalSeconds), speedFactor);
-          const last = lastSample.get(String(row.machineId), String(row.parameterId));
+          const last = lastSample.get(machineId, String(row.parameterId));
           const lastMs = last ? Date.parse(String(last.measuredAt)) : Number.NaN;
           if (Number.isFinite(lastMs) && nowMs - lastMs < intervalMs) continue;
           const rangeMin = Number(row.rangeMin);
@@ -955,7 +997,7 @@ export function openBlondina(dbPath: string): Blondina {
           const previous = last && last.value != null ? Number(last.value) : rangeMin + random() * span;
           const next = nextGeneratedValue(previous, rangeMin, rangeMax, random);
           const value = quantizeGeneratedSample(span === 0 ? rangeMin : next, unit);
-          insert.run(String(row.machineId), String(row.parameterId), now.toISOString(), value);
+          insert.run(machineId, String(row.parameterId), now.toISOString(), value);
           inserted += 1;
         }
         db.exec("COMMIT");
@@ -1203,6 +1245,7 @@ export function openBlondina(dbPath: string): Blondina {
           Number(row.statusValue),
         ]),
       );
+      // Keep every status/comment event (no TTL/purge). Window filtering is only for strip points.
       const statusEventRows = db
         .prepare(
           `SELECT e.id AS id, e.machine_id AS machineId, m.name AS machineName,
@@ -1212,10 +1255,9 @@ export function openBlondina(dbPath: string): Blondina {
            FROM cps_status_event e
            JOIN cps_machine m ON m.id = e.machine_id
            JOIN cps_parameter p ON p.id = e.parameter_id
-           WHERE e.created_at >= ?
            ORDER BY e.created_at DESC, e.id DESC`,
         )
-        .all(since);
+        .all();
       const statusEvents: StatusEventRow[] = statusEventRows.map((row) => {
         const parameterId = String(row.parameterId);
         const value = Number(row.statusValue);
@@ -1260,12 +1302,14 @@ export function openBlondina(dbPath: string): Blondina {
                 }));
               const statusKey = `${machineId}\0${parameterId}`;
               const carryValue = statusCarryByKey.get(statusKey);
+              const sinceMs = Date.parse(since);
               const inWindowStatusChanges = statusEvents
                 .filter(
                   (event) =>
                     event.machineId === machineId &&
                     event.parameterId === parameterId &&
-                    event.kind === "status_change",
+                    event.kind === "status_change" &&
+                    Date.parse(event.createdAt) >= sinceMs,
                 )
                 .map((event) => ({ timestamp: event.createdAt, value: event.value }));
               const points =
@@ -1340,6 +1384,7 @@ export function openBlondina(dbPath: string): Blondina {
       };
     },
     clearMeasurements(machineId) {
+      // Measurements only — never delete cps_status_event (retention policy comes later).
       const id = machineId?.trim() ?? "";
       if (id) {
         const machine = db.prepare("SELECT id FROM cps_machine WHERE id = ?").get(id);

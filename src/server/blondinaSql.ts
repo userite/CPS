@@ -11,7 +11,11 @@ import {
   parseStates,
   rangeFromStates,
 } from "../domain/normalizeParameterStates";
-import { resolveParameterRole, type ParameterStateDef } from "../domain/parameterRole";
+import {
+  isWorkingStatusLabel,
+  resolveParameterRole,
+  type ParameterStateDef,
+} from "../domain/parameterRole";
 import { withStatusCarryForward } from "../domain/statusTimeline";
 import { effectiveSampleIntervalMs } from "../config/dashboard";
 import {
@@ -278,6 +282,33 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
 
   function stateMatching(states: ParameterStateDef[], value: number): ParameterStateDef | null {
     return states.find((state) => state.value === value) ?? null;
+  }
+
+  /** Machines whose latest manual status is set and is not „работи“. */
+  async function machinesNotWorking(): Promise<Set<string>> {
+    const statesMap = await loadStatesMap();
+    const latest = await pool.request().query<{
+      machineId: string;
+      parameterId: string;
+      statusValue: number;
+    }>(`
+      SELECT e.machine_id AS machineId, e.parameter_id AS parameterId,
+             e.status_value AS statusValue
+      FROM dbo.cps_status_event e
+      INNER JOIN (
+        SELECT machine_id, MAX(id) AS maxId
+        FROM dbo.cps_status_event
+        GROUP BY machine_id
+      ) latest ON latest.maxId = e.id
+    `);
+    const blocked = new Set<string>();
+    for (const row of latest.recordset) {
+      const state = stateMatching(statesMap.get(String(row.parameterId)) ?? [], Number(row.statusValue));
+      if (state && !isWorkingStatusLabel(state.label)) {
+        blocked.add(String(row.machineId));
+      }
+    }
+    return blocked;
   }
 
   async function loadStatesMap(): Promise<Map<string, ParameterStateDef[]>> {
@@ -640,14 +671,16 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         rangeMax: number;
         stepMs: number;
       }> = [];
+      const paused = await machinesNotWorking();
       for (const row of series.recordset) {
         const rangeMin = row.rangeMin == null ? null : Number(row.rangeMin);
         const rangeMax = row.rangeMax == null ? null : Number(row.rangeMax);
         const interval = row.sampleIntervalSeconds == null ? null : Number(row.sampleIntervalSeconds);
         const role = parseParameterRole(row.role);
+        const machineId = String(row.machineId);
         if (role === "status") {
           skipped.push({
-            machineId: String(row.machineId),
+            machineId,
             parameterId: String(row.parameterId),
             reason: "статусът се задава ръчно от таблото",
           });
@@ -655,22 +688,30 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         }
         if (role === "formula") {
           skipped.push({
-            machineId: String(row.machineId),
+            machineId,
             parameterId: String(row.parameterId),
             reason: "формулата се смята на общата графика",
           });
           continue;
         }
+        if (paused.has(machineId)) {
+          skipped.push({
+            machineId,
+            parameterId: String(row.parameterId),
+            reason: "машината не е в статус „работи“",
+          });
+          continue;
+        }
         if (rangeMin == null || rangeMax == null || interval == null) {
           skipped.push({
-            machineId: String(row.machineId),
+            machineId,
             parameterId: String(row.parameterId),
             reason: "липсва диапазон или честота",
           });
           continue;
         }
         runnable.push({
-          machineId: String(row.machineId),
+          machineId,
           parameterId: String(row.parameterId),
           unit: String(row.unit ?? ""),
           rangeMin,
@@ -713,6 +754,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
     ) {
       const nowMs = now.getTime();
       if (!Number.isFinite(nowMs)) return 0;
+      const paused = await machinesNotWorking();
       const series = await pool.request().query<SeriesRecord>(`
         SELECT mp.machine_id AS machineId, mp.parameter_id AS parameterId,
                p.unit AS unit, p.range_min AS rangeMin, p.range_max AS rangeMax,
@@ -728,10 +770,12 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
       for (const row of series.recordset) {
         const role = parseParameterRole(row.role);
         if (role === "status" || role === "formula") continue;
+        const machineId = String(row.machineId);
+        if (paused.has(machineId)) continue;
         const intervalMs = effectiveSampleIntervalMs(Number(row.sampleIntervalSeconds), speedFactor);
         const last = await pool
           .request()
-          .input("machineId", sql.NVarChar(64), String(row.machineId))
+          .input("machineId", sql.NVarChar(64), machineId)
           .input("parameterId", sql.NVarChar(64), String(row.parameterId))
           .query<SampleRecord>(`
             SELECT TOP (1) measured_at AS measuredAt, value
@@ -750,7 +794,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
         const next = nextGeneratedValue(previousValue, rangeMin, rangeMax, random);
         const value = quantizeGeneratedSample(span === 0 ? rangeMin : next, unit);
         pending.push({
-          machineId: String(row.machineId),
+          machineId,
           parameterId: String(row.parameterId),
           measuredAt: now.toISOString().slice(0, 23),
           value,
@@ -1066,20 +1110,18 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
           Number(row.statusValue),
         ]),
       );
-      const statusEventQuery = await pool
-        .request()
-        .input("since", sql.DateTime2, since)
-        .query<{
-          id: number;
-          machineId: string;
-          machineName: string;
-          parameterId: string;
-          parameterLabel: string;
-          statusValue: number;
-          comment: string;
-          kind: string;
-          createdAt: Date | string;
-        }>(`
+      // Keep every status/comment event (no TTL/purge). Window filtering is only for strip points.
+      const statusEventQuery = await pool.request().query<{
+        id: number;
+        machineId: string;
+        machineName: string;
+        parameterId: string;
+        parameterLabel: string;
+        statusValue: number;
+        comment: string;
+        kind: string;
+        createdAt: Date | string;
+      }>(`
           SELECT e.id AS id, e.machine_id AS machineId, m.name AS machineName,
                  e.parameter_id AS parameterId, p.label AS parameterLabel,
                  e.status_value AS statusValue, e.comment AS comment,
@@ -1087,7 +1129,6 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
           FROM dbo.cps_status_event e
           JOIN dbo.cps_machine m ON m.id = e.machine_id
           JOIN dbo.cps_parameter p ON p.id = e.parameter_id
-          WHERE e.created_at >= @since
           ORDER BY e.created_at DESC, e.id DESC
         `);
       const statusEvents: StatusEventRow[] = statusEventQuery.recordset.map((row) => {
@@ -1130,12 +1171,14 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
                 }));
               const statusKey = `${machineId}\0${parameterId}`;
               const carryValue = statusCarryByKey.get(statusKey);
+              const sinceMs = Date.parse(sinceIso);
               const inWindowStatusChanges = statusEvents
                 .filter(
                   (event) =>
                     event.machineId === machineId &&
                     event.parameterId === parameterId &&
-                    event.kind === "status_change",
+                    event.kind === "status_change" &&
+                    Date.parse(event.createdAt) >= sinceMs,
                 )
                 .map((event) => ({ timestamp: event.createdAt, value: event.value }));
               const points =
@@ -1210,6 +1253,7 @@ export async function openBlondinaSql(config: BlondinaSqlConfig): Promise<AsyncB
       };
     },
     async clearMeasurements(machineId) {
+      // Measurements only — never delete cps_status_event (retention policy comes later).
       const id = machineId?.trim() ?? "";
       if (id) {
         const machine = await pool
