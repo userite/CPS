@@ -53,10 +53,11 @@ describe("buildMachinePlanReport", () => {
     expect(model.bands[0].report.map((point) => point.value)).toEqual([10, 15, 15]);
     expect(model.bands[1].report[0].t).toBe(Date.parse(at(35)));
     expect(model.bands[1].report.map((point) => point.value)).toEqual([8, 8]);
-    expect(model.bands[0].hatch[0].t).toBe(Date.parse(at(15)));
-    expect(model.bands[0].hatch.map((point) => point.value)).toEqual([100, 100, 15, 15, 10]);
-    expect(model.bands[1].hatch[0].t).toBe(Date.parse(at(35)));
-    expect(model.bands[1].hatch.map((point) => point.value)).toEqual([40, 40, 8, 8]);
+    expect(model.bands[0].fill[0].t).toBe(Date.parse(at(15)));
+    expect(model.bands[0].fill.map((point) => point.value)).toEqual([10, 15, 15, 0, 0]);
+    expect(model.bands[0].fill.at(-1)?.y).toBe(model.bands[0].fill.at(-2)?.y);
+    expect(model.bands[1].fill[0].t).toBe(Date.parse(at(35)));
+    expect(model.bands[1].fill.map((point) => point.value)).toEqual([8, 8, 0, 0]);
     expect(model.lastPlan).toBe(40);
     expect(model.lastReport).toBe(8);
   });
@@ -78,7 +79,8 @@ describe("buildMachinePlanReport", () => {
     expect(model.planStep[0].t).toBe(tMin);
     expect(model.planStep[1].t).toBe(tMax);
     expect(model.bands[0].report.map((point) => point.value)).toEqual([7, 10, 10]);
-    expect(model.bands[0].hatch[0].t).toBe(tMin);
+    expect(model.bands[0].fill[0].t).toBe(tMin);
+    expect(model.bands[0].fill.map((point) => point.value)).toEqual([7, 10, 10, 0, 0]);
   });
 
   it("does not wipe the open period when a plan sample lands on the window end", () => {
@@ -101,7 +103,7 @@ describe("buildMachinePlanReport", () => {
     expect(model.bands[0].report.map((point) => point.value)).toEqual([4, 5, 5]);
     expect(model.bands[0].report.at(-1)?.t).toBe(tMax);
     expect(model.bands[0].report.at(-1)?.value).toBe(5);
-    expect(model.bands[1].hatch).toEqual([]);
+    expect(model.bands[1].fill).toEqual([]);
     expect(model.bands[1].report).toEqual([]);
   });
 
@@ -125,7 +127,7 @@ describe("buildMachinePlanReport", () => {
     expect(model.bands[0].report.map((point) => point.value)).toEqual([12, 12]);
   });
 
-  it("leaves the stretch after a new plan unhatched until the first report", () => {
+  it("leaves the stretch after a new plan unfilled until the first report", () => {
     const model = buildMachinePlanReport(
       [
         series("plan", [
@@ -138,11 +140,11 @@ describe("buildMachinePlanReport", () => {
       { tMin, tMax },
     );
 
-    expect(model.bands[0].hatch[0].t).toBe(Date.parse(at(25)));
-    expect(model.bands[0].hatch.at(-1)?.t).toBe(Date.parse(at(25)));
+    expect(model.bands[0].fill[0].t).toBe(Date.parse(at(25)));
+    expect(model.bands[0].fill.map((point) => point.value)).toEqual([12, 12, 0, 0]);
     expect(model.bands[0].report[0].t).toBe(Date.parse(at(25)));
     expect(model.bands[0].report[0].value).toBe(12);
-    expect(model.bands[1].hatch).toEqual([]);
+    expect(model.bands[1].fill).toEqual([]);
     expect(model.bands[1].report).toEqual([]);
   });
 
