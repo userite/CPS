@@ -32,8 +32,8 @@ export type PlanReportBand = {
   planValue: number;
   /** Cumulative report inside this plan period. The line starts at the first report value, not at 0. */
   report: PlanReportVertex[];
-  /** Closed ring: plan edge left-to-right, then the report edge right-to-left. */
-  hatch: PlanReportVertex[];
+  /** Closed ring under the report line down to y=0 (baseline), not between plan and report. */
+  fill: PlanReportVertex[];
 };
 
 export type MachinePlanReport = {
@@ -87,7 +87,7 @@ function finiteSamples(points: TrendSample[]): Sample[] {
 type PeriodReport = {
   points: RawPoint[];
   /** First time this period already has a report. Null while the new plan is still empty. */
-  hatchFromT: number | null;
+  fillFromT: number | null;
 };
 
 function reportPointsForPeriod(
@@ -111,19 +111,19 @@ function reportPointsForPeriod(
   if (carriedReport) points.push({ t: period.startT, value: running });
   const closesOnNextPlan =
     period.endT < tMax || plans.some((plan) => plan.t === period.endT && plan.t !== period.planT);
-  let hatchFromT: number | null = carriedReport ? period.startT : null;
+  let fillFromT: number | null = carriedReport ? period.startT : null;
   for (const sample of reports) {
     if (sample.t <= period.startT || sample.t > period.endT) continue;
     if (sample.t === period.endT && closesOnNextPlan) continue;
     running += sample.value;
     points.push({ t: sample.t, value: running });
-    if (hatchFromT == null) hatchFromT = sample.t;
+    if (fillFromT == null) fillFromT = sample.t;
   }
   const lastPoint = points.at(-1);
   if (lastPoint && lastPoint.t < period.endT) {
     points.push({ t: period.endT, value: running });
   }
-  return { points, hatchFromT };
+  return { points, fillFromT };
 }
 
 /** Stored parameter color when it is a real line color; otherwise the role default. */
@@ -139,14 +139,31 @@ function seriesLineColor(
 }
 
 /**
+ * Closed polygon under a report polyline down to the chart baseline (y=0).
+ * Empty until there are at least two report vertices to span.
+ */
+export function fillUnderReport(report: PlanReportVertex[]): PlanReportVertex[] {
+  if (report.length < 2) return [];
+  const first = report[0]!;
+  const last = report[report.length - 1]!;
+  const baseline = (point: PlanReportVertex): PlanReportVertex => ({
+    ...point,
+    value: 0,
+    y: PLAN_REPORT_AXIS.originY,
+  });
+  return [...report, baseline(last), baseline(first)];
+}
+
+/**
  * Per-machine plan/report chart.
  *
  * Plan is a step: each sample holds until the next plan.
  * Report is the running sum of samples after the plan that is in effect,
  * drawn as a straight line through those sums. A new plan (value > 0)
  * starts a new sum, and the line begins at the first report's value —
- * there is no point at 0. The hatch is the area between the two,
- * but only after the first report of that plan — the empty stretch is the gap between plans.
+ * there is no point at 0. The solid fill is the area from y=0 up to the
+ * report line after the first report of that plan — the empty stretch
+ * before the first report is the gap between plans.
  */
 /** Plan is the quantity `plan`; a comparison such as report_vs_plan is not the target. */
 export function buildMachinePlanReport(
@@ -215,18 +232,14 @@ export function buildMachinePlanReport(
 
   const bands: PlanReportBand[] = rawBands.map(({ period, report }) => {
     const reportVertices = report.points.map((point) => toVertex(point.t, point.value));
-    const hatchFromT = report.hatchFromT;
-    const hatchedReport =
-      hatchFromT == null ? [] : reportVertices.filter((point) => point.t >= hatchFromT);
-    const hatch =
-      hatchFromT != null && period.endT > hatchFromT && hatchedReport.length >= 2
-        ? [
-            toVertex(hatchFromT, period.planValue),
-            toVertex(period.endT, period.planValue),
-            ...[...hatchedReport].reverse(),
-          ]
-        : [];
-    return { planValue: period.planValue, report: reportVertices, hatch };
+    const fillFromT = report.fillFromT;
+    const filledReport =
+      fillFromT == null ? [] : reportVertices.filter((point) => point.t >= fillFromT);
+    return {
+      planValue: period.planValue,
+      report: reportVertices,
+      fill: fillUnderReport(filledReport),
+    };
   });
 
   const last = rawBands.at(-1);

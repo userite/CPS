@@ -5,6 +5,7 @@ import { TREND_VIEW } from "../../domain/machineTrend";
 import {
   PLAN_REPORT_AXIS,
   buildMachinePlanReport,
+  fillUnderReport,
   type PlanReportVertex,
 } from "../../domain/planReportChart";
 import {
@@ -80,18 +81,19 @@ export function MachinePlanChart({
             preserveAspectRatio="none"
             onMouseLeave={() => setHover(null)}
           >
-            {model.bands.map((band, index) =>
-              band.hatch.length >= 3 ? (
+            {reportSegments.map((segment, index) => {
+              const fill = fillUnderReport(segment);
+              return fill.length >= 3 ? (
                 <polygon
-                  key={`hatch-${band.report[0]?.t ?? index}`}
-                  points={pointsOf(band.hatch)}
+                  key={`fill-${index}`}
+                  points={pointsOf(fill)}
                   fill={model.reportColor}
                   fillOpacity="0.28"
                   stroke="none"
                   pointerEvents="none"
                 />
-              ) : null,
-            )}
+              ) : null;
+            })}
             <line
               className="trend-yaxis-line"
               x1={PLAN_REPORT_AXIS.originX}
